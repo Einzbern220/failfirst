@@ -1,5 +1,7 @@
 # failfirst
 
+English | [简体中文](README.zh-CN.md)
+
 **New tests should earn their place: they should fail without the fix.**
 
 `failfirst` looks at a pull request, finds the tests added or changed in the diff, runs each one on the base commit and on the head commit, and tells you which tests *actually prove* something — and which ones would have passed anyway.
