@@ -1,6 +1,8 @@
 """Tests for failfirst.  Run with:  python -m pytest tests -q"""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -8,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -132,6 +135,66 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout)
             self.assertEqual(data["summary"]["proven"], 1)
             self.assertEqual(data["summary"]["weak"], 1)
+
+
+class JsStubEndToEndTests(unittest.TestCase):
+    """Exercise the JS code path (detection, worktrees, classification) without npm.
+
+    The real vitest and jest runners were verified manually on Windows; this
+    test keeps the JS pipeline covered in CI by stubbing only the runner call.
+    """
+
+    def _git(self, repo, *args):
+        subprocess.run(["git", "-C", repo, *args], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_js_flow_with_stub_runner(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self._git(repo, "init", "-q")
+            self._git(repo, "config", "user.email", "t@example.com")
+            self._git(repo, "config", "user.name", "t")
+            Path(repo, "package.json").write_text(json.dumps({"devDependencies": {"jest": "^30.0.0"}}))
+            Path(repo, "calc.js").write_text("function add(a, b) { return a - b }\nmodule.exports = { add }\n")
+            Path(repo, "tests").mkdir()
+            Path(repo, "tests", "calc.test.js").write_text(
+                "const { add } = require('../calc.js')\n\n"
+                "test('handles zero', () => { expect(add(0, 0)).toBe(0) })\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "base")
+            base = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
+
+            Path(repo, "calc.js").write_text("function add(a, b) { return a + b }\nmodule.exports = { add }\n")
+            Path(repo, "tests", "calc.test.js").write_text(
+                "const { add } = require('../calc.js')\n\n"
+                "test('handles zero', () => { expect(add(0, 0)).toBe(0) })\n\n"
+                "test('adds two numbers', () => { expect(add(2, 3)).toBe(5) })\n\n"
+                "test('smoke', () => { expect(1).toBe(1) })\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "head")
+            head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
+
+            seen_runners = []
+
+            def fake_run_target(target, worktree, kind, args, js_runner):
+                seen_runners.append(js_runner)
+                on_base = os.path.basename(os.path.normpath(worktree)) == "base"
+                if target.name == "adds two numbers":
+                    return (1 if on_base else 0), ""
+                return 0, ""
+
+            out = io.StringIO()
+            with mock.patch.object(failfirst, "run_target", fake_run_target), contextlib.redirect_stdout(out):
+                code = failfirst.main(["check", "--repo", repo, "--base", base, "--head", head, "--json"])
+
+            data = json.loads(out.getvalue())
+            verdicts = {o["node"].split(" :: ")[-1]: o["verdict"] for o in data["outcomes"]}
+            self.assertEqual(verdicts.get("adds two numbers"), "proven", out.getvalue())
+            self.assertEqual(verdicts.get("smoke"), "weak", out.getvalue())
+            self.assertNotIn("handles zero", verdicts, out.getvalue())
+            self.assertEqual(code, 1, out.getvalue())
+            self.assertTrue(seen_runners and all(r == "jest" for r in seen_runners), seen_runners)
 
 
 if __name__ == "__main__":
