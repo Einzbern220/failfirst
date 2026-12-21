@@ -1,0 +1,30 @@
+name: failfirst
+description: Check that new or changed tests fail on the base commit and pass on the head commit.
+
+branding:
+  icon: check-circle
+  color: red
+
+inputs:
+  base:
+    description: Base revision, e.g. ${{ github.event.pull_request.base.sha }}
+    required: true
+  head:
+    description: Head revision
+    required: false
+    default: HEAD
+  python:
+    description: Python executable to use
+    required: false
+    default: python
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: ${{ inputs.python }} -m pip install --quiet pytest
+    - shell: bash
+      run: |
+        ${{ inputs.python }} "${{ github.action_path }}/failfirst.py" check \
+          --base "${{ inputs.base }}" \
+          --head "${{ inputs.head }}"
