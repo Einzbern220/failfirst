@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "failfirst"
+version = "0.1.0"
+description = "Check that a PR's new tests actually fail without the fix."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "failfirst contributors" }]
+keywords = ["testing", "pull-request", "regression-test", "tdd", "ci"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.scripts]
+failfirst = "failfirst:main"
+
+[tool.setuptools]
+py-modules = ["failfirst"]
