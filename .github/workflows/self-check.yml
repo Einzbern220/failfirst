@@ -1,0 +1,21 @@
+name: self-check
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  self-check:
+    if: github.event.before != '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ./
+        with:
+          base: ${{ github.event.before }}
+          head: ${{ github.sha }}
