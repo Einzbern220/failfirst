@@ -73,8 +73,8 @@ Exit codes: `0` all detected tests proven (or nothing to check), `1` at least on
 
 ## Supported today
 
-- Python tests with `pytest`
-- JavaScript/TypeScript tests with `vitest` or `jest` (auto-detected from `package.json`; `node_modules` is linked into the worktrees from the repository root)
+- Python tests with `pytest` — covered by the test suite and the pilot study
+- JavaScript/TypeScript tests with `vitest` or `jest` (auto-detected from `package.json`; `node_modules` is linked into the worktrees from the repository root). `vitest` was verified end-to-end on Windows with a small fixture (one test proven, one test weak). The `jest` code path is implemented but has no automated fixture yet — see the roadmap.
 
 Environment details are on you: the test runner and the project dependencies must already be installed for the current interpreter. For projects that read their own distribution metadata, install the project itself first (for example `pip install -e .`).
 
@@ -95,6 +95,7 @@ A small pilot on nine merged PRs in `pallets/click` and `tqdm/tqdm` (December 20
 These are deliberately small, self-contained and welcome as first PRs:
 
 - `unittest` and `node:test` runners
+- `jest` end-to-end fixture (vitest is already verified)
 - `go test` and `cargo test` adapters
 - `conftest` / fixture directory handling when copying test files
 - ignore file (`.failfirstignore`) for tests known to be characterization tests
