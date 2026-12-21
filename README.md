@@ -1,0 +1,116 @@
+# failfirst
+
+**New tests should earn their place: they should fail without the fix.**
+
+`failfirst` looks at a pull request, finds the tests added or changed in the diff, runs each one on the base commit and on the head commit, and tells you which tests *actually prove* something — and which ones would have passed anyway.
+
+```
+$ python failfirst.py check --base origin/main --head HEAD
+
+merge-base: 8abb77a8  head: 7996a89c
+  [OK    ] tests/test_formatting.py::test_wrap_text_keeps_words_whole   (does not pass on base -> passes on head)
+  [WEAK  ] tests/test_formatting.py::test_wrap_text_rejects_width_below_one  (already passes on base)
+  ...
+Summary: 4 proven, 3 weak, 0 broken, 0 error
+```
+
+`WEAK` = the test already passed on base, so it does not demonstrate the fix. Exit code is `1` when any weak test is found.
+
+## Why
+
+A PR that says "fixes X" and adds a test is easy to trust and slow to verify. The test might exercise code that already worked, cover a different path, or assert too little. With AI-assisted PRs arriving faster than anyone can review them, "does this test fail without the change?" is the one check that is cheap to automate. This tool does exactly that one check and nothing else.
+
+## Usage
+
+Requires Python 3.8+ and `git`. No third-party Python dependencies.
+
+```bash
+git clone https://github.com/OWNER/REPO && cd REPO
+
+# Check a PR (base = merge target)
+python /path/to/failfirst.py check --base origin/main --head HEAD
+
+# Only list the detected tests
+python /path/to/failfirst.py check --base origin/main --head HEAD --dry-run
+
+# Machine-readable output for CI
+python /path/to/failfirst.py check --base origin/main --head HEAD --json
+```
+
+Options:
+
+| Flag | Meaning |
+| --- | --- |
+| `--repo` | Repository path (default: current directory) |
+| `--base` | Base revision: branch, tag or sha (required) |
+| `--head` | Head revision (default: `HEAD`) |
+| `--max N` | Only evaluate the first N detected tests |
+| `--timeout S` | Per-test timeout in seconds (default 120) |
+| `--python` | Python executable used for pytest |
+| `--js-runner` | `auto` (default), `vitest` or `jest` |
+| `--dry-run` | List tests, do not run them |
+| `--json` | Print JSON |
+| `--quiet` | Do not print failing-test output tails |
+| `--keep` | Keep temporary worktrees for debugging |
+
+Exit codes: `0` all detected tests proven (or nothing to check), `1` at least one weak test, `2` operational error or a test that does not pass on head.
+
+## How it works
+
+1. `git merge-base base head`, then diff. Keep test files that were added or modified.
+2. Find the test functions whose source range intersects the added lines: Python test functions via `ast`, JavaScript `test()` / `it()` blocks by matching the declaration line ranges.
+3. Create two detached temporary worktrees: one at merge-base, one at head. Overlay the head versions of the changed test files onto the base worktree.
+4. Run each specific test in both worktrees and classify:
+
+| Verdict | Meaning |
+| --- | --- |
+| `proven` | does not pass on base, passes on head |
+| `weak` | already passes on base |
+| `broken` | does not pass on head |
+| `error` | could not be evaluated |
+
+5. Remove the temporary worktrees and exit.
+
+## Supported today
+
+- Python tests with `pytest`
+- JavaScript/TypeScript tests with `vitest` or `jest` (auto-detected from `package.json`; `node_modules` is linked into the worktrees from the repository root)
+
+Environment details are on you: the test runner and the project dependencies must already be installed for the current interpreter. For projects that read their own distribution metadata, install the project itself first (for example `pip install -e .`).
+
+## Limitations (read before trusting a green run)
+
+- **Small scope on purpose.** It only checks "passes on base?". It is not a mutation tester, not an agent, and not a code reviewer.
+- **Environment errors can look like failures.** If a test cannot be collected because dependencies are missing, that is reported as `error`/`broken`, not as `proven`.
+- **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR.
+- **`merge-base` is the base by default.** Pass `--base` pointing at the merge base if you need exact control.
+- **JS runner support is young.** Only `vitest` / `jest`, no config detection beyond `package.json`, no `node:test` yet.
+
+## Pilot study
+
+A small pilot on nine merged PRs in `pallets/click` and `tqdm/tqdm` (December 2026): **37 evaluated tests → 14 proven, 23 weak**. Details, commands, and caveats are in [docs/study.md](docs/study.md). Treat it as a smoke test of the idea, not a general claim about repositories.
+
+## Roadmap / good first issues
+
+These are deliberately small, self-contained and welcome as first PRs:
+
+- `unittest` and `node:test` runners
+- `go test` and `cargo test` adapters
+- `conftest` / fixture directory handling when copying test files
+- ignore file (`.failfirstignore`) for tests known to be characterization tests
+- parallel execution of tests
+- JSON schema and documentation
+- Windows test matrix coverage
+
+## Development
+
+```bash
+python -m pytest tests -q          # unit tests + an end-to-end fixture repository
+python failfirst.py --help
+```
+
+The implementation is a single stdlib-only file, `failfirst.py`. Keep it that way unless there is a good reason not to. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
