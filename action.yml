@@ -7,7 +7,7 @@ branding:
 
 inputs:
   base:
-    description: Base revision, e.g. ${{ github.event.pull_request.base.sha }}
+    description: Base revision (branch, tag or sha)
     required: true
   head:
     description: Head revision
