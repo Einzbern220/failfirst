@@ -38,13 +38,109 @@ class UnitTests(unittest.TestCase):
     def test_classification(self):
         self.assertEqual(failfirst.classify_pytest(0), "pass")
         self.assertEqual(failfirst.classify_pytest(1), "fail")
-        self.assertEqual(failfirst.classify_pytest(5), "notest")
+        self.assertEqual(failfirst.classify_pytest(1, "python: No module named pytest"), "error")
         self.assertEqual(failfirst.classify_pytest(2, "ERROR collecting tests"), "collect_error")
+        self.assertEqual(
+            failfirst.classify_pytest(2, "ImportError while importing test module 'tests/test_x.py'."),
+            "collect_error",
+        )
+        self.assertEqual(failfirst.classify_pytest(3, "INTERNALERROR> boom"), "error")
+        self.assertEqual(failfirst.classify_pytest(4, "ERROR: unrecognized arguments: --cov"), "error")
+        self.assertEqual(failfirst.classify_pytest(5), "notest")
+        self.assertEqual(failfirst.classify_pytest(124, "[failfirst] timed out"), "error")
+        self.assertEqual(failfirst.classify_js(0, ""), "pass")
+        self.assertEqual(failfirst.classify_js(1, "npm error could not determine executable to run"), "error")
+        self.assertEqual(failfirst.classify_js(1, "No test files found"), "notest")
+        self.assertEqual(failfirst.classify_js(124, "[failfirst] timed out"), "error")
         self.assertEqual(failfirst.verdict("fail", "pass"), "proven")
         self.assertEqual(failfirst.verdict("collect_error", "pass"), "proven")
         self.assertEqual(failfirst.verdict("pass", "pass"), "weak")
         self.assertEqual(failfirst.verdict("fail", "fail"), "broken")
         self.assertEqual(failfirst.verdict("error", "pass"), "error")
+        self.assertEqual(failfirst.verdict("error", "error"), "error")
+        self.assertEqual(failfirst.verdict("fail", "error"), "error")
+
+    def test_diagnose_environment_python(self):
+        hints = failfirst.diagnose_environment(
+            "pytest", "error", "error", "", "python: No module named pytest"
+        )
+        self.assertTrue(any("pip install pytest" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "collect_error", "collect_error", "",
+            "ERROR collecting tests/test_a.py\nModuleNotFoundError: No module named 'trio'"
+        )
+        self.assertTrue(any("pip install trio" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "collect_error", "collect_error", "",
+            "importlib.metadata.PackageNotFoundError: No package metadata was found for click"
+        )
+        self.assertTrue(any("pip install -e ." in h and "click" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "error", "error", "",
+            "ERROR: unrecognized arguments: --timeout=30 --cov=pkg"
+        )
+        self.assertTrue(any("pytest-timeout" in h or "pytest-cov" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "fail", "fail", "",
+            "E       fixture 'mocker' not found"
+        )
+        self.assertTrue(any("pytest-mock" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "fail", "fail", "",
+            "E       fixture 'custom_db' not found"
+        )
+        self.assertTrue(any("conftest.py" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "fail", "fail", "",
+            "async def functions are not natively supported."
+        )
+        self.assertTrue(any("pytest-asyncio" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "error", "error", "",
+            "INTERNALERROR> pytest.PytestDeprecationWarning: The configuration option "
+            "\"asyncio_default_fixture_loop_scope\" is unset."
+        )
+        self.assertTrue(any("asyncio_default_fixture_loop_scope=function" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "fail", "fail", "",
+            "E       DeprecationWarning: ImmutableDict is deprecated\nfilterwarnings = ['error']"
+        )
+        self.assertTrue(any("PYTEST_ADDOPTS=\"-W default\"" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "error", "pass",
+            "something\n[failfirst] timed out", "1 passed"
+        )
+        self.assertTrue(any("--timeout" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "pytest", "fail", "fail", "", "E       assert 1 == 2"
+        )
+        self.assertEqual(hints, [])
+
+    def test_diagnose_environment_js(self):
+        hints = failfirst.diagnose_environment(
+            "js", "error", "error", "", "npm error could not determine executable to run"
+        )
+        self.assertTrue(any("npm install" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "js", "fail", "fail", "", "Error: Cannot find module 'lodash'"
+        )
+        self.assertTrue(any("lodash" in h and "npm install" in h for h in hints), hints)
+
+        hints = failfirst.diagnose_environment(
+            "js", "fail", "fail", "", "SyntaxError: Cannot use import statement outside a module"
+        )
+        self.assertTrue(any("ESM/TypeScript" in h for h in hints), hints)
 
     def test_parse_added_lines(self):
         diff = (
@@ -135,6 +231,56 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout)
             self.assertEqual(data["summary"]["proven"], 1)
             self.assertEqual(data["summary"]["weak"], 1)
+            for outcome in data["outcomes"]:
+                self.assertEqual(outcome["hints"], [])
+
+    def test_environment_hints_in_cli_and_json(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self._git(repo, "init", "-q")
+            self._git(repo, "config", "user.email", "t@example.com")
+            self._git(repo, "config", "user.name", "t")
+            Path(repo, "tests").mkdir()
+            Path(repo, "tests", "test_env.py").write_text("def test_old():\n    assert True\n")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "base")
+            base = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
+
+            Path(repo, "tests", "test_env.py").write_text(
+                "import nonexistent_pkg_for_failfirst_test\n\n"
+                "def test_old():\n    assert True\n\n"
+                "def test_one():\n    assert True\n\n"
+                "def test_two():\n    assert True\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "head")
+            head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
+
+            proc_json = subprocess.run(
+                [sys.executable, str(ROOT / "failfirst.py"), "check",
+                 "--repo", repo, "--base", base, "--head", head, "--json"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            self.assertEqual(proc_json.returncode, 2, proc_json.stdout)
+            data = json.loads(proc_json.stdout)
+            self.assertEqual(data["summary"]["broken"], 2, proc_json.stdout)
+            for outcome in data["outcomes"]:
+                self.assertTrue(
+                    any("nonexistent_pkg_for_failfirst_test" in h for h in outcome["hints"]),
+                    outcome,
+                )
+
+            proc_text = subprocess.run(
+                [sys.executable, str(ROOT / "failfirst.py"), "check",
+                 "--repo", repo, "--base", base, "--head", head, "--quiet"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            self.assertEqual(proc_text.returncode, 2, proc_text.stdout)
+            self.assertIn("Environment hints:", proc_text.stdout)
+            self.assertEqual(
+                proc_text.stdout.count("Missing Python module 'nonexistent_pkg_for_failfirst_test'"),
+                1,
+                proc_text.stdout,
+            )
 
 
 class JsStubEndToEndTests(unittest.TestCase):

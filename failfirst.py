@@ -40,6 +40,78 @@ JS_TEST_CALL_RE = re.compile(
 JS_EXT_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
 NO_TEST_RE = re.compile(r"No test files found|No tests found|No test suite found", re.I)
 
+NO_PYTEST_RE = re.compile(r"No module named ['\"]?pytest['\"]?")
+PY_MOD_NOT_FOUND_RE = re.compile(
+    r"(?:ModuleNotFoundError|ImportError): No module named ['\"]?([A-Za-z0-9_.-]+)['\"]?"
+)
+PKG_NOT_FOUND_RE = re.compile(
+    r"(?:PackageNotFoundError|DistributionNotFound):\s*(?:No package metadata was found for\s+)?['\"]?([A-Za-z0-9_.-]+)['\"]?"
+)
+PYTEST_UNRECOGNIZED_ARG_RE = re.compile(r"ERROR:\s*unrecognized arguments:\s*([^\r\n]+)")
+PYTEST_UNKNOWN_INI_RE = re.compile(r"Unknown config option:\s*([^\r\n]+)")
+PYTEST_FIXTURE_NOT_FOUND_RE = re.compile(r"fixture '([^']+)' not found")
+PYTEST_MARKER_NOT_FOUND_RE = re.compile(r"'([^']+)' not found in `markers` configuration option")
+WARNING_ERROR_RE = re.compile(
+    r"(?:PytestDeprecationWarning|PytestConfigWarning|DeprecationWarning|PendingDeprecationWarning)"
+)
+PYTEST_WARNING_EXC_RE = re.compile(
+    r"(?:^|\n)E\s+(?:Pytest)?(?:Pending)?DeprecationWarning:|(?:^|\n)E\s+PytestConfigWarning:"
+)
+JS_RUNNER_MISSING_RE = re.compile(
+    r"could not determine executable to run|is not recognized as an internal or external command|command not found",
+    re.I,
+)
+JS_MOD_NOT_FOUND_RE = re.compile(
+    r"(?:Cannot find (?:module|package)|Failed to resolve import)\s+['\"]([^'\"]+)['\"]"
+)
+JS_TRANSFORM_RE = re.compile(
+    r"Cannot use import statement outside a module|Unexpected token 'export'|"
+    r"Must use import to load ES Module|Unknown file extension \"\.ts\"",
+    re.I,
+)
+TIMEOUT_RE = re.compile(r"\[failfirst\] timed out")
+
+PY_MODULE_TO_PACKAGE = {
+    "pytest_asyncio": "pytest-asyncio",
+    "pytest_timeout": "pytest-timeout",
+    "pytest_cov": "pytest-cov",
+    "pytest_mock": "pytest-mock",
+    "pytest_xdist": "pytest-xdist",
+    "yaml": "PyYAML",
+    "PIL": "Pillow",
+    "cv2": "opencv-python",
+    "bs4": "beautifulsoup4",
+    "sklearn": "scikit-learn",
+}
+PYTEST_OPT_TO_PLUGIN = (
+    ("asyncio", "pytest-asyncio"),
+    ("--cov", "pytest-cov"),
+    ("cov", "pytest-cov"),
+    ("--timeout", "pytest-timeout"),
+    ("timeout", "pytest-timeout"),
+    ("-n", "pytest-xdist"),
+    ("--dist", "pytest-xdist"),
+    ("--tx", "pytest-xdist"),
+    ("--benchmark", "pytest-benchmark"),
+    ("--rerun", "pytest-rerunfailures"),
+    ("--randomly", "pytest-randomly"),
+    ("--mypy", "pytest-mypy"),
+    ("--flake8", "pytest-flake8"),
+)
+PYTEST_FIXTURE_TO_PLUGIN = {
+    "mocker": "pytest-mock",
+    "benchmark": "pytest-benchmark",
+    "event_loop": "pytest-asyncio",
+    "anyio_backend": "anyio",
+    "httpserver": "pytest-httpserver",
+    "responses": "pytest-responses",
+    "freezer": "pytest-freezer",
+    "snapshot": "syrupy",
+    "qtbot": "pytest-qt",
+    "aiohttp_client": "pytest-aiohttp",
+    "django_db": "pytest-django",
+}
+
 
 class FailfirstError(RuntimeError):
     pass
@@ -68,6 +140,7 @@ class Outcome:
     verdict: str
     base_tail: str = ""
     head_tail: str = ""
+    hints: List[str] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -251,11 +324,17 @@ def collect_targets(repo: str, base: str, head: str) -> Tuple[str, List[Target]]
 def classify_pytest(rc: int, output: str = "") -> str:
     if rc == 0:
         return "pass"
+    if rc == 124 or NO_PYTEST_RE.search(output) or "INTERNALERROR>" in output:
+        return "error"
     if rc == 1:
         return "fail"
     if rc == 5:
         return "notest"
-    if "error during collection" in output or "ERROR collecting" in output:
+    if (
+        "error during collection" in output
+        or "ERROR collecting" in output
+        or "ImportError while importing test module" in output
+    ):
         return "collect_error"
     return "error"
 
@@ -263,13 +342,15 @@ def classify_pytest(rc: int, output: str = "") -> str:
 def classify_js(rc: int, output: str) -> str:
     if rc == 0:
         return "pass"
+    if rc == 124 or JS_RUNNER_MISSING_RE.search(output):
+        return "error"
     if NO_TEST_RE.search(output):
         return "notest"
     return "fail"
 
 
 def verdict(base_status: str, head_status: str) -> str:
-    if head_status == "notest":
+    if head_status in ("notest", "error"):
         return "error"
     if head_status != "pass":
         return "broken"
@@ -278,6 +359,186 @@ def verdict(base_status: str, head_status: str) -> str:
     if base_status in ("fail", "collect_error"):
         return "proven"
     return "error"
+
+
+def _guess_pytest_plugin(option_text: str) -> Optional[str]:
+    lower = option_text.lower()
+    tokens = re.split(r"[\s=]+", lower)
+    for key, plugin in PYTEST_OPT_TO_PLUGIN:
+        if key.startswith("-"):
+            if any(tok == key or tok.startswith(key + "=") for tok in tokens):
+                return plugin
+        elif key in lower:
+            return plugin
+    return None
+
+
+def diagnose_environment(
+    kind: str,
+    base_status: str,
+    head_status: str,
+    base_out: str,
+    head_out: str,
+) -> List[str]:
+    """Return actionable environment diagnostic hints for error/broken outcomes."""
+    texts: List[str] = []
+    if head_status != "pass":
+        texts.append(head_out)
+    if base_status in ("error", "notest") or (head_status == "pass" and base_status != "pass"):
+        texts.append(base_out)
+    combined = "\n".join(t for t in texts if t)
+
+    hints: List[str] = []
+
+    def add(msg: str) -> None:
+        if msg not in hints:
+            hints.append(msg)
+
+    if TIMEOUT_RE.search(combined):
+        add(
+            "Test timed out; increase --timeout <seconds> or check whether the test "
+            "hangs waiting on I/O or background threads."
+        )
+
+    if kind == "pytest":
+        if NO_PYTEST_RE.search(combined):
+            add(
+                "pytest is not installed for this Python interpreter; install it "
+                "('pip install pytest') or pass --python <path>."
+            )
+
+        for pkg in PKG_NOT_FOUND_RE.findall(combined):
+            add(
+                "Missing package metadata for '%s'; install the project in editable mode "
+                "('pip install -e .') in this Python environment." % pkg
+            )
+
+        for mod in PY_MOD_NOT_FOUND_RE.findall(combined):
+            top = mod.split(".")[0]
+            if top == "pytest":
+                continue
+            pkg = PY_MODULE_TO_PACKAGE.get(top, top)
+            if top.startswith("pytest_"):
+                add(
+                    "Missing pytest plugin module '%s'; install '%s' in this Python environment."
+                    % (mod, pkg)
+                )
+            else:
+                add(
+                    "Missing Python module '%s'; install project/test dependencies in this "
+                    "environment (e.g. 'pip install %s' or 'pip install -e .')." % (mod, pkg)
+                )
+
+        for raw_args in PYTEST_UNRECOGNIZED_ARG_RE.findall(combined):
+            arg_str = raw_args.strip()
+            plugin = _guess_pytest_plugin(arg_str)
+            if plugin:
+                add(
+                    "Unrecognized pytest argument '%s' (likely from pytest config/addopts); "
+                    "install '%s' or override with PYTEST_ADDOPTS." % (arg_str, plugin)
+                )
+            else:
+                add(
+                    "Unrecognized pytest argument '%s' (likely from pyproject.toml/pytest.ini "
+                    "addopts); install the required pytest plugin or override with PYTEST_ADDOPTS."
+                    % arg_str
+                )
+
+        for raw_opt in PYTEST_UNKNOWN_INI_RE.findall(combined):
+            opt = raw_opt.strip()
+            plugin = _guess_pytest_plugin(opt)
+            if plugin:
+                add(
+                    "Unknown pytest config option '%s'; install '%s' or check "
+                    "pyproject.toml/pytest.ini." % (opt, plugin)
+                )
+            else:
+                add(
+                    "Unknown pytest config option '%s'; a required pytest plugin may be "
+                    "missing or pyproject.toml/pytest.ini may be incompatible." % opt
+                )
+
+        if "async def functions are not natively supported" in combined:
+            add(
+                "Async tests are not natively supported by pytest; install "
+                "'pytest-asyncio' or 'anyio' (and/or 'trio')."
+            )
+
+        for fixture_name in PYTEST_FIXTURE_NOT_FOUND_RE.findall(combined):
+            plugin = PYTEST_FIXTURE_TO_PLUGIN.get(fixture_name)
+            if plugin:
+                add(
+                    "Fixture '%s' not found; install the '%s' pytest plugin."
+                    % (fixture_name, plugin)
+                )
+            else:
+                add(
+                    "Fixture '%s' not found; check that required pytest plugins are installed "
+                    "or whether a modified conftest.py / fixture helper is missing."
+                    % fixture_name
+                )
+
+        for marker in PYTEST_MARKER_NOT_FOUND_RE.findall(combined):
+            add(
+                "Unregistered pytest marker '%s' under --strict-markers; install the plugin "
+                "that defines it or check pyproject.toml/pytest.ini." % marker
+            )
+
+        warning_hint_added = False
+        if "asyncio_default_fixture_loop_scope" in combined:
+            add(
+                "pytest-asyncio loop-scope warning escalated to error; try "
+                "PYTEST_ADDOPTS=\"-o asyncio_default_fixture_loop_scope=function\" "
+                "or relax filterwarnings."
+            )
+            warning_hint_added = True
+        elif WARNING_ERROR_RE.search(combined) and (
+            "INTERNALERROR>" in combined
+            or "filterwarnings" in combined
+            or PYTEST_WARNING_EXC_RE.search(combined)
+        ):
+            add(
+                "A deprecation/config warning was turned into an error (likely via "
+                "filterwarnings = ['error']); try PYTEST_ADDOPTS=\"-W default\" or align "
+                "dependency/plugin versions."
+            )
+            warning_hint_added = True
+
+        if "INTERNALERROR>" in combined and not warning_hint_added:
+            add(
+                "pytest hit an INTERNALERROR; check plugin compatibility and "
+                "pyproject.toml/pytest.ini configuration in this environment."
+            )
+
+        if "unsupported operand type(s) for |:" in combined:
+            add(
+                "PEP 604 union syntax (X | Y) failed at runtime; use Python 3.10+ via "
+                "--python <path>."
+            )
+    else:
+        if JS_RUNNER_MISSING_RE.search(combined):
+            add(
+                "JS test runner is not installed locally; run 'npm install' (or pnpm/yarn "
+                "install) in the repository root so node_modules can be linked into worktrees."
+            )
+        for mod in JS_MOD_NOT_FOUND_RE.findall(combined):
+            add(
+                "Missing JS module '%s'; run 'npm install' in the repository root "
+                "(and build workspace packages if needed)." % mod
+            )
+        if JS_TRANSFORM_RE.search(combined):
+            add(
+                "JS/TS module or transform configuration error; check Jest/Vitest "
+                "ESM/TypeScript config or pass --js-runner explicitly."
+            )
+
+    if (head_status == "notest" or base_status == "notest") and not hints:
+        add(
+            "No matching test was collected; check runner test-discovery config "
+            "(pyproject.toml/pytest.ini/package.json) or dynamic/parametrized test names."
+        )
+
+    return hints
 
 
 def python_env(worktree: str) -> Dict[str, str]:
@@ -335,9 +596,14 @@ def run_target(target: Target, worktree: str, kind: str, args, js_runner: Option
         return run_cmd(cmd, cwd=worktree, timeout=args.timeout, env=python_env(worktree))
     npx = shutil.which("npx")
     if not npx:
-        raise FailfirstError("npx is required to run JavaScript tests")
+        raise FailfirstError(
+            "npx is required to run JavaScript tests (install Node.js / npm and ensure npx is on PATH)"
+        )
     if not js_runner:
-        raise FailfirstError("could not detect a JS test runner (vitest or jest) in package.json")
+        raise FailfirstError(
+            "could not detect a JS test runner (vitest or jest) in package.json "
+            "(pass --js-runner vitest|jest to override)"
+        )
     if js_runner == "vitest":
         cmd = [npx, "--no-install", "vitest", "run", target.path, "-t", target.name]
     else:
@@ -411,10 +677,15 @@ def run_check(args) -> int:
             base_status, base_out = execute(base_wt)
             head_status, head_out = execute(head_wt)
             verdict_value = verdict(base_status, head_status)
+            hints = (
+                diagnose_environment(kind, base_status, head_status, base_out, head_out)
+                if verdict_value in ("error", "broken")
+                else []
+            )
             outcomes.append(Outcome(
                 path=target.path, node=target.node, kind=target.kind,
                 base_status=base_status, head_status=head_status, verdict=verdict_value,
-                base_tail=tail(base_out), head_tail=tail(head_out),
+                base_tail=tail(base_out), head_tail=tail(head_out), hints=hints,
             ))
     finally:
         git(repo, ["worktree", "remove", "--force", base_wt], check=False)
@@ -450,13 +721,26 @@ def run_check(args) -> int:
             print("  [%s] %s  (%s)" % (label, outcome.node, detail))
         print("Summary: %d proven, %d weak, %d broken, %d error" % (
             counts["proven"], counts["weak"], counts["broken"], counts["error"]))
+        all_hints: List[str] = []
+        for outcome in outcomes:
+            for hint in outcome.hints:
+                if hint not in all_hints:
+                    all_hints.append(hint)
+        if all_hints:
+            print("Environment hints:")
+            for hint in all_hints:
+                print("  - %s" % hint)
         if not args.quiet:
             for outcome in outcomes:
                 if outcome.verdict == "weak":
                     print("\n--- weak: %s (base output tail) ---\n%s" % (outcome.node, outcome.base_tail))
                 elif outcome.verdict != "proven":
-                    print("\n--- %s: %s (head output tail) ---\n%s" % (
-                        outcome.verdict, outcome.node, outcome.head_tail))
+                    if outcome.head_status == "pass" and outcome.base_tail:
+                        print("\n--- %s: %s (base output tail) ---\n%s" % (
+                            outcome.verdict, outcome.node, outcome.base_tail))
+                    else:
+                        print("\n--- %s: %s (head output tail) ---\n%s" % (
+                            outcome.verdict, outcome.node, outcome.head_tail))
 
     if counts["weak"]:
         return 1
