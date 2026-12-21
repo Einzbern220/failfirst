@@ -16,6 +16,10 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ./
+        # This workflow proves the action runs end to end. The gate may
+        # correctly exit 1 when a new test already passes on base; that result
+        # stays visible in the step log without failing the workflow.
+        continue-on-error: true
         with:
           base: ${{ github.event.before }}
           head: ${{ github.sha }}
