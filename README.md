@@ -1,5 +1,7 @@
 # failfirst
 
+English | [简体中文](README.zh-CN.md)
+
 **New tests should earn their place: they should fail without the fix.**
 
 `failfirst` looks at a pull request, finds the tests added or changed in the diff, runs each one on the base commit and on the head commit, and tells you which tests *actually prove* something — and which ones would have passed anyway.
@@ -81,14 +83,14 @@ Environment details are on you: the test runner and the project dependencies mus
 ## Limitations (read before trusting a green run)
 
 - **Small scope on purpose.** It only checks "passes on base?". It is not a mutation tester, not an agent, and not a code reviewer.
-- **Environment errors can look like failures.** If a test cannot be collected because dependencies are missing, that is reported as `error`/`broken`, not as `proven`.
+- **Environment errors can look like failures.** If a test cannot be collected because dependencies, pytest plugins, or `node_modules` are missing, or because `filterwarnings = ["error"]` escalates a plugin warning, that is reported as `error`/`broken` (never as `proven`) alongside an `Environment hints:` diagnostic (also exposed per outcome as `hints` in `--json`).
 - **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR.
 - **`merge-base` is the base by default.** Pass `--base` pointing at the merge base if you need exact control.
 - **JS runner support is young.** Only `vitest` / `jest`, no config detection beyond `package.json`, no `node:test` yet.
 
 ## Pilot study
 
-A small pilot on 18 change sets across `pallets/click`, `tqdm/tqdm`, `pallets/jinja` and `pallets/werkzeug` (December 2026): **70 evaluated tests → 43 proven, 27 weak**. Details, commands, and caveats are in [docs/study.md](docs/study.md). Treat it as a smoke test of the idea, not a general claim about repositories.
+A small pilot on 18 change sets across `pallets/click`, `tqdm/tqdm`, `pallets/jinja` and `pallets/werkzeug` (December 2026): **70 evaluated tests → 43 proven, 27 weak**. Details, commands, and caveats are in [docs/study.md](docs/study.md), and a manual audit of all 10 `weak` tests in `fix`-labeled changes is in [docs/cases.md](docs/cases.md). Treat it as a smoke test of the idea, not a general claim about repositories.
 
 ## Roadmap / good first issues
 

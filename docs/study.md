@@ -81,7 +81,7 @@ By repository (weak / evaluated):
 ## Observations
 
 - The weak rate is not a single number: it ranges from 11% (werkzeug) to 63% (click) in this sample. The jinja/werkzeug changes are mostly commits that *change existing tests* alongside behaviour changes, so many tests necessarily fail on base — these are not the same population as "a PR adds a regression test".
-- PR #1765 (title flagged `[codex]`) added a test that already passed on base. One data point, but exactly the pattern the tool is meant to surface.
+- PR #1765 (title flagged `[codex]`) added a test that already passed on base. A manual audit of all 10 `weak` tests across the `fix`-labeled change sets (including `#1765` and `jinja@e45bc745a7`) is in [cases.md](cases.md).
 - Environment isolation matters a lot: before `pytest-asyncio` was installed for tqdm, or with the lock-scope warning left unset for jinja/werkzeug, tests were reported `broken`/`error` — never silently as `proven`. That conservative behaviour is intentional.
 
 ## Caveats
