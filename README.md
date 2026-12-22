@@ -48,7 +48,8 @@ Options:
 | `--head` | Head revision (default: `HEAD`) |
 | `--max N` | Only evaluate the first N detected tests |
 | `--timeout S` | Per-test timeout in seconds (default 120) |
-| `--python` | Python executable used for pytest |
+| `--python` | Python executable used to run Python tests |
+| `--py-runner` | Runner for `TestCase` methods: `auto` (default), `pytest` or `unittest` |
 | `--js-runner` | `auto` (default), `vitest` or `jest` |
 | `--dry-run` | List tests, do not run them |
 | `--json` | Print JSON |
@@ -76,6 +77,7 @@ Exit codes: `0` all detected tests proven (or nothing to check), `1` at least on
 ## Supported today
 
 - Python tests with `pytest` — covered by the test suite and the pilot study
+- Python `unittest.TestCase` and `IsolatedAsyncioTestCase` methods, including subclasses defined in the same file. In `auto` mode, failfirst prefers pytest when the selected Python interpreter can import it. Otherwise it runs these methods with `python -m unittest`. Other Python tests always use pytest.
 - JavaScript/TypeScript tests with `vitest` or `jest` (auto-detected from `package.json`; `node_modules` is linked into the worktrees from the repository root). Both were verified end-to-end on Windows with small fixtures (one test proven, one weak each); neither fixture is automated in CI yet — see the roadmap.
 
 Environment details are on you: the test runner and the project dependencies must already be installed for the current interpreter. For projects that read their own distribution metadata, install the project itself first (for example `pip install -e .`).
@@ -84,6 +86,7 @@ Environment details are on you: the test runner and the project dependencies mus
 
 - **Small scope on purpose.** It only checks "passes on base?". It is not a mutation tester, not an agent, and not a code reviewer.
 - **Environment errors can look like failures.** If a test cannot be collected because dependencies, pytest plugins, or `node_modules` are missing, or because `filterwarnings = ["error"]` escalates a plugin warning, that is reported as `error`/`broken` (never as `proven`) alongside an `Environment hints:` diagnostic (also exposed per outcome as `hints` in `--json`).
+- **unittest uses dotted names.** For example, `tests/test_calc.py` must be importable as `tests.test_calc` from the repository root. Skipped tests give an `error`.
 - **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR.
 - **`merge-base` is the base by default.** Pass `--base` pointing at the merge base if you need exact control.
 - **JS runner support is young.** Only `vitest` / `jest`, no config detection beyond `package.json`, no `node:test` yet.
@@ -96,7 +99,7 @@ A small pilot on 18 change sets across `pallets/click`, `tqdm/tqdm`, `pallets/ji
 
 These are deliberately small, self-contained and welcome as first PRs:
 
-- `unittest` and `node:test` runners
+- `node:test` runner
 - turn the manual vitest / jest fixtures into automated CI tests
 - `go test` and `cargo test` adapters
 - `conftest` / fixture directory handling when copying test files
