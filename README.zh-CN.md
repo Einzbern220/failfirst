@@ -48,7 +48,8 @@ python /path/to/failfirst.py check --base origin/main --head HEAD --json
 | `--head` | 目标版本（默认 `HEAD`） |
 | `--max N` | 只评估前 N 个检测到的测试 |
 | `--timeout S` | 单个测试超时秒数（默认 120） |
-| `--python` | 运行 pytest 所用的 Python 解释器 |
+| `--python` | 运行 Python 测试所用的解释器 |
+| `--py-runner` | `TestCase` 方法的运行器，可选 `auto`（默认）、`pytest` 或 `unittest` |
 | `--js-runner` | `auto`（默认）、`vitest` 或 `jest` |
 | `--dry-run` | 仅列出测试目标，不运行 |
 | `--json` | 输出 JSON 格式结果 |
@@ -76,11 +77,14 @@ python /path/to/failfirst.py check --base origin/main --head HEAD --json
 ## 当前支持
 
 - **Python (`pytest`)**：已有完整测试套件与真实仓库试点验证。
+- **Python (`unittest`)**：支持 `unittest.TestCase` 和 `IsolatedAsyncioTestCase` 的测试方法，包括同一文件中定义的子类。`auto` 模式下，如果指定的解释器能导入 pytest，就优先使用 pytest，否则使用 `python -m unittest`。其他 Python 测试始终使用 pytest。
 - **JavaScript / TypeScript (`vitest` / `jest`)**：从 `package.json` 自动识别，并自动将仓库根目录的 `node_modules` 链接进临时 worktree。
 
 环境依赖由调用方自行准备（解释器中需已安装测试运行器与项目依赖；读取自身包元数据的项目请先 `pip install -e .`）。当出现缺包、缺 pytest 插件、缺 `node_modules` 或 `filterwarnings = ["error"]` 等问题时，会归类为 `error`/`broken`（绝不会误判为 `proven`），并在 `Environment hints:` 与 `--json` 的 `hints` 字段给出诊断提示。
 
 ## 局限性
+
+- **unittest 使用点分模块名**：例如，在仓库根目录下必须能以 `tests.test_calc` 导入 `tests/test_calc.py`。跳过的测试会被标记为 `error`。
 
 - **聚焦单一目标**：只检查“在 base 上是否已通过”，不是变异测试工具，也不替代代码审查。
 - **非修复类测试也会被标为 `weak`**：重构或新特性 PR 中合理的存量行为保护测试（characterization tests）在 base 上本来就会通过，需要结合 PR 语境解读。

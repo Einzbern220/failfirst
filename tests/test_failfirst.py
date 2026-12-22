@@ -174,6 +174,77 @@ class UnitTests(unittest.TestCase):
         all_targets = failfirst.python_targets_from_source("tests/test_x.py", src, None)
         self.assertEqual([t.name for t in all_targets], ["test_new", "TestGroup::test_method"])
 
+    def test_unittest_targets(self):
+        src = (
+            "import unittest as ut\n"
+            "from unittest import IsolatedAsyncioTestCase as AsyncCase\n"
+            "class Base(ut.TestCase):\n    def test_old(self): pass\n"
+            "class Child(Base):\n    def testNew(self): pass\n"
+            "class Async(AsyncCase):\n    async def test_async(self): pass\n"
+            "def test_plain(): pass\n"
+        )
+        targets = failfirst.python_targets_from_source("tests/test_x.py", src, {6, 8, 9})
+        self.assertEqual([(t.kind, t.node) for t in targets], [
+            ("unittest", "tests.test_x.Child.testNew"),
+            ("unittest", "tests.test_x.Async.test_async"),
+            ("pytest", "tests/test_x.py::test_plain"),
+        ])
+        for path in ("test-dir/test_x.py", "test_x.extra.py", "tests/123.py"):
+            with self.assertRaisesRegex(failfirst.FailfirstError, "invalid unittest module path"):
+                failfirst.Target(path, "Child::testNew", "unittest").node
+
+    def test_unittest_runner_selection(self):
+        src = "from unittest import TestCase\nclass C(TestCase):\n    def test_x(self): pass\n"
+        for runner, probe, expected in [
+            ("auto", (0, ""), "test_x.py::C::test_x"),
+            ("auto", (1, "No module named 'pytest'"), "test_x.C.test_x"),
+            ("pytest", None, "test_x.py::C::test_x"),
+            ("unittest", None, "test_x.C.test_x"),
+        ]:
+            targets = failfirst.python_targets_from_source("test_x.py", src + "def test_plain(): pass\n", None)
+            out = io.StringIO()
+            with mock.patch.object(failfirst, "collect_targets", return_value=("base", targets)), \
+                    mock.patch.object(failfirst, "run_cmd", return_value=probe) as run, \
+                    contextlib.redirect_stdout(out):
+                code = failfirst.main(["check", "--base", "base", "--dry-run", "--py-runner", runner,
+                                       "--python", "other-python"])
+            self.assertEqual(code, 0)
+            self.assertEqual(out.getvalue().splitlines()[-2:], ["  " + expected, "  test_x.py::test_plain"])
+            if runner == "auto":
+                run.assert_called_once_with(["other-python", "-c", "import pytest"], timeout=120)
+            else:
+                run.assert_not_called()
+
+    def test_unittest_classification(self):
+        classify = failfirst.classify_unittest
+        self.assertEqual(classify(5, "NO TESTS RAN"), "notest")
+        self.assertEqual(classify(0, "Ran 0 tests in 0.000s\n\nOK"), "notest")
+        self.assertEqual(classify(0, "Ran 1 test in 0.000s\n\nOK (skipped=1)"), "error")
+        self.assertEqual(classify(1, "ImportError: unknown"), "error")
+        self.assertEqual(classify(124, "[failfirst] timed out"), "error")
+        hints = failfirst.diagnose_environment("unittest", "notest", "pass", "No module named pytest", "")
+        self.assertIn("unittest", " ".join(hints))
+        self.assertNotIn("pytest", " ".join(hints))
+        hints = failfirst.diagnose_environment(
+            "unittest", "fail", "fail", "", "ModuleNotFoundError: No module named 'yaml'")
+        self.assertIn("pip install PyYAML", " ".join(hints))
+
+    def test_unittest_loader_errors(self):
+        with tempfile.TemporaryDirectory() as repo:
+            Path(repo, "test_bad.py").write_text("import missing_failfirst_dependency\n")
+            Path(repo, "test_case.py").write_text(
+                "import unittest\nclass C(unittest.TestCase):\n"
+                "    def test_error(self): raise ImportError('inside test')\n"
+            )
+            for node, expected in [
+                ("test_bad.C.test_x", "collect_error"),
+                ("test_case.C.test_missing", "notest"),
+                ("test_case.Missing.test_x", "notest"),
+                ("test_case.C.test_error", "fail"),
+            ]:
+                rc, out = failfirst.run_cmd([sys.executable, "-m", "unittest", node], cwd=repo)
+                self.assertEqual(failfirst.classify_unittest(rc, out), expected, out)
+
     def test_js_targets(self):
         src = (
             "test('old', () => { expect(1).toBe(1) })\n"
@@ -233,6 +304,42 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(data["summary"]["weak"], 1)
             for outcome in data["outcomes"]:
                 self.assertEqual(outcome["hints"], [])
+
+    def test_unittest_proven_and_weak(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self._git(repo, "init", "-q")
+            self._git(repo, "config", "user.email", "t@example.com")
+            self._git(repo, "config", "user.name", "t")
+            Path(repo, "calc.py").write_text("def add(a, b): return a - b\n")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "base")
+
+            Path(repo, "calc.py").write_text("def add(a, b): return a + b\n")
+            Path(repo, "tests").mkdir()
+            Path(repo, "tests", "__init__.py").touch()
+            Path(repo, "tests", "test_calc.py").write_text(
+                "import unittest\nfrom calc import add\n"
+                "class Base(unittest.TestCase): pass\n"
+                "class Calc(Base):\n"
+                "    def test_add(self): self.assertEqual(add(2, 3), 5)\n"
+                "    def test_zero(self): self.assertEqual(add(2, 0), 2)\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "fix")
+            for runner, kind, prefix in [
+                ("unittest", "unittest", "tests.test_calc.Calc."),
+                ("auto", "pytest", "tests/test_calc.py::Calc::"),
+            ]:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = failfirst.main(["check", "--repo", repo, "--base", "HEAD~1",
+                                           "--py-runner", runner, "--json"])
+                outcomes = json.loads(out.getvalue())["outcomes"]
+                self.assertEqual(code, 1, outcomes)
+                self.assertEqual([(o["kind"], o["node"], o["verdict"]) for o in outcomes], [
+                    (kind, prefix + "test_add", "proven"),
+                    (kind, prefix + "test_zero", "weak"),
+                ], outcomes)
 
     def test_environment_hints_in_cli_and_json(self):
         with tempfile.TemporaryDirectory() as repo:

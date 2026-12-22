@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import keyword
 import os
 import re
 import shutil
@@ -121,12 +122,17 @@ class FailfirstError(RuntimeError):
 class Target:
     path: str
     name: str
-    kind: str  # "pytest" | "js"
+    kind: str  # "pytest" | "unittest" | "js"
 
     @property
     def node(self) -> str:
         if self.kind == "pytest":
             return self.path + "::" + self.name
+        if self.kind == "unittest":
+            parts = self.path[:-3].split("/")
+            if not all(part.isidentifier() and not keyword.iskeyword(part) for part in parts):
+                raise FailfirstError("invalid unittest module path: %s" % self.path)
+            return ".".join(parts + self.name.split("::"))
         return self.path + " :: " + self.name
 
 
@@ -250,10 +256,30 @@ def python_targets_from_source(path: str, source: str, added_lines: Optional[Set
         return []
     targets: List[Target] = []
 
-    def visit(body: Sequence[ast.stmt], prefix: List[str]) -> None:
+    modules: Set[str] = set()
+    case_types = {"TestCase", "IsolatedAsyncioTestCase"}
+    cases: Set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            modules.update(a.asname or a.name for a in stmt.names if a.name == "unittest")
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module == "unittest" and not stmt.level:
+            if any(a.name == "*" for a in stmt.names):
+                cases.update(case_types)
+            cases.update(a.asname or a.name for a in stmt.names if a.name in case_types)
+
+    def is_case(base: ast.expr) -> bool:
+        if isinstance(base, ast.Name):
+            return base.id in cases
+        return (isinstance(base, ast.Attribute) and base.attr in case_types
+                and isinstance(base.value, ast.Name) and base.value.id in modules)
+
+    def visit(body: Sequence[ast.stmt], prefix: List[str], kind: str = "pytest") -> None:
         for node in body:
             if isinstance(node, ast.ClassDef):
-                visit(node.body, prefix + [node.name])
+                unittest_case = any(is_case(base) for base in node.bases)
+                if unittest_case and not prefix:
+                    cases.add(node.name)
+                visit(node.body, prefix + [node.name], "unittest" if unittest_case else "pytest")
                 continue
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
                 start = node.lineno
@@ -261,7 +287,7 @@ def python_targets_from_source(path: str, source: str, added_lines: Optional[Set
                     start = min(start, getattr(dec, "lineno", start))
                 end = getattr(node, "end_lineno", None) or node.lineno
                 if added_lines is None or added_lines.intersection(range(start, end + 1)):
-                    targets.append(Target(path=path, name="::".join(prefix + [node.name]), kind="pytest"))
+                    targets.append(Target(path=path, name="::".join(prefix + [node.name]), kind=kind))
 
     visit(tree.body, [])
     return targets
@@ -339,6 +365,28 @@ def classify_pytest(rc: int, output: str = "") -> str:
     return "error"
 
 
+def classify_unittest(rc: int, output: str) -> str:
+    # Before 3.12 an empty suite exited successfully. A skip also exits 0.
+    if rc == 5 or (rc == 0 and re.search(r"^Ran 0 tests in ", output, re.M)):
+        return "notest"
+    summary = re.search(r"^Ran 1 test in [^\n]+\s+([^\r\n]+)", output, re.M)
+    if not summary:
+        return "error"
+    if rc == 0 and summary.group(1) == "OK":
+        return "pass"
+    if rc != 1 or not summary.group(1).startswith("FAILED ("):
+        return "error"
+    if re.search(r"^ERROR: .* \(unittest\.loader\._FailedTest[.)]", output, re.M):
+        if re.search(r"^ImportError: Failed to import test module:", output, re.M):
+            return "collect_error"
+        if re.search(r"^AttributeError: .* has no attribute ", output, re.M):
+            return "notest"
+        return "error"
+    if re.search(r"^(FAIL|ERROR): ", output, re.M):
+        return "fail"
+    return "error"
+
+
 def classify_js(rc: int, output: str) -> str:
     if rc == 0:
         return "pass"
@@ -413,6 +461,7 @@ def diagnose_environment(
                 "('pip install -e .') in this Python environment." % pkg
             )
 
+    if kind in ("pytest", "unittest"):
         for mod in PY_MOD_NOT_FOUND_RE.findall(combined):
             top = mod.split(".")[0]
             if top == "pytest":
@@ -429,6 +478,7 @@ def diagnose_environment(
                     "environment (e.g. 'pip install %s' or 'pip install -e .')." % (mod, pkg)
                 )
 
+    if kind == "pytest":
         for raw_args in PYTEST_UNRECOGNIZED_ARG_RE.findall(combined):
             arg_str = raw_args.strip()
             plugin = _guess_pytest_plugin(arg_str)
@@ -515,7 +565,7 @@ def diagnose_environment(
                 "PEP 604 union syntax (X | Y) failed at runtime; use Python 3.10+ via "
                 "--python <path>."
             )
-    else:
+    elif kind == "js":
         if JS_RUNNER_MISSING_RE.search(combined):
             add(
                 "JS test runner is not installed locally; run 'npm install' (or pnpm/yarn "
@@ -533,6 +583,9 @@ def diagnose_environment(
             )
 
     if (head_status == "notest" or base_status == "notest") and not hints:
+        if kind == "unittest":
+            add("No matching unittest test was found; check the module, class and method names.")
+            return hints
         add(
             "No matching test was collected; check runner test-discovery config "
             "(pyproject.toml/pytest.ini/package.json) or dynamic/parametrized test names."
@@ -594,6 +647,9 @@ def run_target(target: Target, worktree: str, kind: str, args, js_runner: Option
     if kind == "pytest":
         cmd = [args.python, "-m", "pytest", target.node, "-q", "--no-header", "-p", "no:cacheprovider"]
         return run_cmd(cmd, cwd=worktree, timeout=args.timeout, env=python_env(worktree))
+    if kind == "unittest":
+        cmd = [args.python, "-m", "unittest", target.node]
+        return run_cmd(cmd, cwd=worktree, timeout=args.timeout, env=python_env(worktree))
     npx = shutil.which("npx")
     if not npx:
         raise FailfirstError(
@@ -638,6 +694,17 @@ def run_check(args) -> int:
     if args.max:
         targets = targets[: args.max]
 
+    cases = [target for target in targets if target.kind == "unittest"]
+    if cases and args.py_runner != "unittest":
+        runner = args.py_runner
+        if runner == "auto":
+            rc, out = run_cmd([args.python, "-c", "import pytest"], timeout=args.timeout)
+            if rc != 0 and (rc != 1 or "No module named 'pytest'" not in out):
+                raise FailfirstError("could not check pytest availability: %s" % out.strip())
+            runner = "pytest" if rc == 0 else "unittest"
+        for target in cases:
+            target.kind = runner
+
     if args.dry_run:
         print("merge-base: %s" % mb)
         print("%d changed test(s):" % len(targets))
@@ -667,12 +734,12 @@ def run_check(args) -> int:
         copy_head_files(repo, head, changed_tests, base_wt)
 
         for target in targets:
-            kind = "pytest" if target.kind == "pytest" else "js"
+            kind = target.kind
+            classify = {"pytest": classify_pytest, "unittest": classify_unittest, "js": classify_js}[kind]
 
             def execute(worktree: str) -> Tuple[str, str]:
                 rc, out = run_target(target, worktree, kind, args, js_runner)
-                status = classify_pytest(rc, out) if kind == "pytest" else classify_js(rc, out)
-                return status, out
+                return classify(rc, out), out
 
             base_status, base_out = execute(base_wt)
             head_status, head_out = execute(head_wt)
@@ -762,7 +829,9 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--dry-run", action="store_true", help="only list the detected tests")
     check.add_argument("--max", type=int, default=None, help="limit the number of tests to run")
     check.add_argument("--timeout", type=float, default=120.0, help="per-test timeout in seconds")
-    check.add_argument("--python", default=sys.executable, help="python executable used to run pytest")
+    check.add_argument("--python", default=sys.executable, help="python executable used to run tests")
+    check.add_argument("--py-runner", choices=["auto", "pytest", "unittest"], default="auto",
+                       help="runner for TestCase methods (default: prefer pytest if installed)")
     check.add_argument("--js-runner", choices=["auto", "vitest", "jest"], default="auto")
     check.add_argument("--keep", action="store_true", help="keep temporary worktrees for debugging")
     check.add_argument("--quiet", action="store_true", help="do not print test output tails")
