@@ -204,6 +204,7 @@ class UnitTests(unittest.TestCase):
             targets = failfirst.python_targets_from_source("test_x.py", src + "def test_plain(): pass\n", None)
             out = io.StringIO()
             with mock.patch.object(failfirst, "collect_targets", return_value=("base", targets)), \
+                    mock.patch.object(failfirst, "read_ignore_patterns", return_value=[]), \
                     mock.patch.object(failfirst, "run_cmd", return_value=probe) as run, \
                     contextlib.redirect_stdout(out):
                 code = failfirst.main(["check", "--base", "base", "--dry-run", "--py-runner", runner,
@@ -388,6 +389,75 @@ class EndToEndTests(unittest.TestCase):
                 1,
                 proc_text.stdout,
             )
+
+
+class IgnoreFileTests(unittest.TestCase):
+    def test_patterns(self):
+        target = failfirst.Target("tests/legacy/test_calc.py", "TestCalc::test_add", "pytest")
+        for pattern in ("tests/legacy/test_calc.py", "tests/legacy/", "tests/*", "*/test_calc.py",
+                        "tests/legacy/test_calc.py::TestCalc::test_add", "*::test_a*"):
+            self.assertTrue(failfirst.is_ignored(target, [pattern]), pattern)
+        for pattern in ("test_calc.py", "tests/leg", "tests/legacy", "Tests/legacy/", "test_add",
+                        "tests/legacy/test_calc.py::test_add"):
+            self.assertFalse(failfirst.is_ignored(target, [pattern]), pattern)
+
+    def _git(self, repo, *args):
+        subprocess.run(["git", "-C", repo, *args], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _check(self, repo, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = failfirst.main(["check", "--repo", repo, "--base", "HEAD~1", *args])
+        return code, out.getvalue()
+
+    def test_ignored_tests_are_listed_but_not_run(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self._git(repo, "init", "-q")
+            self._git(repo, "config", "user.email", "t@example.com")
+            self._git(repo, "config", "user.name", "t")
+            Path(repo, "tests").mkdir()
+            Path(repo, "calc.py").write_text("def add(a, b):\n    return a - b\n")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "base")
+
+            Path(repo, "calc.py").write_text("def add(a, b):\n    return a + b\n")
+            Path(repo, "tests", "test_calc.py").write_text(
+                "from calc import add\n\n"
+                "def test_add():\n    assert add(2, 3) == 5\n\n"
+                "def test_zero():\n    assert add(0, 0) == 0\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "fix")
+            self.assertEqual(self._check(repo, "--quiet")[0], 1)
+
+            ignore = Path(repo, ".failfirstignore")
+            ignore.write_text("# passes on base on purpose\n\ntests/test_calc.py::test_zero\n")
+            code, out = self._check(repo, "--quiet")
+            self.assertEqual(code, 1, "an uncommitted ignore file must not count\n" + out)
+
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "--amend", "-m", "fix")
+            code, out = self._check(repo, "--quiet")
+            self.assertEqual(code, 0, out)
+            self.assertIn("[IGNORE] tests/test_calc.py::test_zero", out)
+            self.assertIn("1 proven, 0 weak, 0 broken, 0 error, 1 ignored", out)
+
+            code, out = self._check(repo, "--json")
+            data = json.loads(out)
+            self.assertEqual(data["ignored"], ["tests/test_calc.py::test_zero"])
+            self.assertEqual([o["node"] for o in data["outcomes"]], ["tests/test_calc.py::test_add"])
+
+            code, out = self._check(repo, "--dry-run")
+            self.assertIn("1 changed test(s):\n  tests/test_calc.py::test_add\n", out)
+            self.assertIn("1 ignored by .failfirstignore:\n  tests/test_calc.py::test_zero\n", out)
+
+            ignore.write_text("tests/\n")
+            self._git(repo, "commit", "-q", "-a", "--amend", "-m", "fix")
+            code, out = self._check(repo, "--json")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(json.loads(out)["outcomes"], [])
+            self.assertEqual(len(json.loads(out)["ignored"]), 2)
 
 
 class JsStubEndToEndTests(unittest.TestCase):
