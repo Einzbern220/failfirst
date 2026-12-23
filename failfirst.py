@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import json
 import keyword
 import os
@@ -30,6 +31,8 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 __version__ = "0.1.0"
+
+IGNORE_FILE = ".failfirstignore"
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 PY_TEST_FILE_RE = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_.*\.py$|_test\.py$")
@@ -123,6 +126,11 @@ class Target:
     path: str
     name: str
     kind: str  # "pytest" | "unittest" | "js"
+
+    @property
+    def id(self) -> str:
+        """The name used in .failfirstignore, the same for every runner."""
+        return self.path + "::" + self.name
 
     @property
     def node(self) -> str:
@@ -346,6 +354,24 @@ def collect_targets(repo: str, base: str, head: str) -> Tuple[str, List[Target]]
 # --------------------------------------------------------------------------- #
 # running
 # --------------------------------------------------------------------------- #
+
+def read_ignore_patterns(repo: str, head: str) -> List[str]:
+    code, content = git(repo, ["show", "%s:%s" % (head, IGNORE_FILE)], check=False)
+    if code != 0:
+        return []
+    lines = [line.strip() for line in content.lstrip("\ufeff").splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def is_ignored(target: Target, patterns: Iterable[str]) -> bool:
+    """Match a pattern against the test file or `file::test`.  `dir/` covers everything below it."""
+    for pattern in patterns:
+        if pattern.endswith("/"):
+            pattern += "*"
+        if fnmatch.fnmatchcase(target.path, pattern) or fnmatch.fnmatchcase(target.id, pattern):
+            return True
+    return False
+
 
 def classify_pytest(rc: int, output: str = "") -> str:
     if rc == 0:
@@ -689,7 +715,10 @@ def run_check(args) -> int:
     repo = os.path.abspath(args.repo or os.getcwd())
     head = args.head or "HEAD"
     base = args.base
-    mb, targets = collect_targets(repo, base, head)
+    mb, detected = collect_targets(repo, base, head)
+    patterns = read_ignore_patterns(repo, head)
+    ignored = [target.id for target in detected if is_ignored(target, patterns)]
+    targets = [target for target in detected if target.id not in ignored]
 
     if args.max:
         targets = targets[: args.max]
@@ -710,9 +739,13 @@ def run_check(args) -> int:
         print("%d changed test(s):" % len(targets))
         for target in targets:
             print("  %s" % target.node)
+        if ignored:
+            print("%d ignored by %s:" % (len(ignored), IGNORE_FILE))
+            for name in ignored:
+                print("  %s" % name)
         return 0
 
-    if not targets:
+    if not detected:
         print("No new or modified tests were found between %s and %s." % (mb, head))
         return 0
 
@@ -771,6 +804,7 @@ def run_check(args) -> int:
         payload = {
             "merge_base": mb, "head": head,
             "outcomes": [o.__dict__ for o in outcomes],
+            "ignored": ignored,
             "summary": counts,
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -786,8 +820,11 @@ def run_check(args) -> int:
                 "error": "could not be evaluated",
             }.get(outcome.verdict, "")
             print("  [%s] %s  (%s)" % (label, outcome.node, detail))
-        print("Summary: %d proven, %d weak, %d broken, %d error" % (
-            counts["proven"], counts["weak"], counts["broken"], counts["error"]))
+        for name in ignored:
+            print("  [IGNORE] %s  (not run, listed in %s)" % (name, IGNORE_FILE))
+        print("Summary: %d proven, %d weak, %d broken, %d error%s" % (
+            counts["proven"], counts["weak"], counts["broken"], counts["error"],
+            ", %d ignored" % len(ignored) if ignored else ""))
         all_hints: List[str] = []
         for outcome in outcomes:
             for hint in outcome.hints:

@@ -56,7 +56,23 @@ python /path/to/failfirst.py check --base origin/main --head HEAD --json
 | `--quiet` | 不打印失败测试的输出尾部日志 |
 | `--keep` | 保留临时 worktree 便于调试 |
 
-退出码：`0` 表示所有检测到的测试均为 `proven`（或未检测到变更测试）；`1` 表示存在至少一个 `weak` 测试；`2` 表示运行异常或存在 head 上未通过的测试。
+退出码：`0` 表示所有检测到的测试均为 `proven`（或未检测到变更测试，或全部被忽略）；`1` 表示存在至少一个 `weak` 测试；`2` 表示运行异常或存在 head 上未通过的测试。
+
+### 忽略存量行为保护测试
+
+重构和清理类 PR 常会新增本来就应在 base 上通过的测试。可在仓库根目录的 `.failfirstignore` 文件中列出它们，每行一个模式：
+
+```
+# 重构前先固定现有行为
+tests/test_legacy.py
+tests/characterization/
+tests/test_parser.py::test_keeps_*
+```
+
+- 模式可匹配测试文件，也可匹配单个测试，写作 `path::test`（类中的测试写作 `path::Class::test`）。以 `/` 结尾的模式匹配整个目录。
+- 这里使用简单的 glob，而非 `.gitignore` 语法：`*` 也会匹配 `/`，且不支持 `!`。
+- 该文件从 head 提交读取，因此 PR 对它的新增或修改会出现在 diff 中。
+- 被忽略的测试不会运行，也不影响退出码，但仍会列在输出中，并出现在 `--json` 的 `ignored` 字段里。
 
 ## 工作原理
 
@@ -87,7 +103,7 @@ python /path/to/failfirst.py check --base origin/main --head HEAD --json
 - **unittest 使用点分模块名**：例如，在仓库根目录下必须能以 `tests.test_calc` 导入 `tests/test_calc.py`。跳过的测试会被标记为 `error`。
 
 - **聚焦单一目标**：只检查“在 base 上是否已通过”，不是变异测试工具，也不替代代码审查。
-- **非修复类测试也会被标为 `weak`**：重构或新特性 PR 中合理的存量行为保护测试（characterization tests）在 base 上本来就会通过，需要结合 PR 语境解读。
+- **非修复类测试也会被标为 `weak`**：重构或新特性 PR 中合理的存量行为保护测试（characterization tests）在 base 上本来就会通过，需要结合 PR 语境解读，或将其列入 [`.failfirstignore`](#忽略存量行为保护测试)。
 - **默认基准为 `merge-base`**：如需精确指定基准提交，请直接向 `--base` 传入对应 SHA。
 - **JS 支持仍在早期**：目前仅支持 `vitest` / `jest`，尚未支持 `node:test`。
 

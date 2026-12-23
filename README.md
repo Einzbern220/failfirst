@@ -56,7 +56,23 @@ Options:
 | `--quiet` | Do not print failing-test output tails |
 | `--keep` | Keep temporary worktrees for debugging |
 
-Exit codes: `0` all detected tests proven (or nothing to check), `1` at least one weak test, `2` operational error or a test that does not pass on head.
+Exit codes: `0` all detected tests proven (or nothing to check, or all ignored), `1` at least one weak test, `2` operational error or a test that does not pass on head.
+
+### Ignoring characterization tests
+
+Refactors and cleanups often add tests that are meant to pass on base. List them in a `.failfirstignore` file at the root of the repository, one pattern per line:
+
+```
+# Pin the current behaviour before the refactor
+tests/test_legacy.py
+tests/characterization/
+tests/test_parser.py::test_keeps_*
+```
+
+- A pattern matches a test file or a single test, written as `path::test` (`path::Class::test` in a class). A pattern ending in `/` covers the whole folder.
+- These are simple globs, not `.gitignore` syntax: `*` also matches `/`, and there is no `!`.
+- The file is read from the head commit, so a pull request that adds or changes it shows it in the diff.
+- Ignored tests are not run and don't affect the exit code. They are still listed in the output, and under `ignored` in `--json`.
 
 ## How it works
 
@@ -87,7 +103,7 @@ Environment details are on you: the test runner and the project dependencies mus
 - **Small scope on purpose.** It only checks "passes on base?". It is not a mutation tester, not an agent, and not a code reviewer.
 - **Environment errors can look like failures.** If a test cannot be collected because dependencies, pytest plugins, or `node_modules` are missing, or because `filterwarnings = ["error"]` escalates a plugin warning, that is reported as `error`/`broken` (never as `proven`) alongside an `Environment hints:` diagnostic (also exposed per outcome as `hints` in `--json`).
 - **unittest uses dotted names.** For example, `tests/test_calc.py` must be importable as `tests.test_calc` from the repository root. Skipped tests give an `error`.
-- **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR.
+- **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR, or list them in [`.failfirstignore`](#ignoring-characterization-tests).
 - **`merge-base` is the base by default.** Pass `--base` pointing at the merge base if you need exact control.
 - **JS runner support is young.** Only `vitest` / `jest`, no config detection beyond `package.json`, no `node:test` yet.
 
@@ -103,7 +119,6 @@ These are deliberately small, self-contained and welcome as first PRs:
 - turn the manual vitest / jest fixtures into automated CI tests
 - `go test` and `cargo test` adapters
 - `conftest` / fixture directory handling when copying test files
-- ignore file (`.failfirstignore`) for tests known to be characterization tests
 - parallel execution of tests
 - JSON schema and documentation
 - Windows test matrix coverage
