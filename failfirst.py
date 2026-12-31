@@ -36,7 +36,16 @@ IGNORE_FILE = ".failfirstignore"
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 PY_TEST_FILE_RE = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_.*\.py$|_test\.py$")
-JS_TEST_FILE_RE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)__tests__/")
+JS_TEST_FILE_RE = re.compile(
+    r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)__tests__/|"
+    r"(?:^|/)(?:tests?/.*|test|test-.+|[^/]+[-_]test)\.[cm]?js$"
+)
+NODE_TEST_IMPORT_RE = re.compile(
+    r"""(?:^|;)[ \t]*(?:import\s+(?:[^;'"]*?\bfrom\s*)?|"""
+    r"""(?:(?:const|let|var)\s+[^;=]+=\s*)?(?:await\s+)?(?:require|import)\s*\(\s*)"""
+    r"""['"]node:test['"]""", re.M,
+)
+NODE_TEST_SCRIPT_RE = re.compile(r"(?:^|&&|\|\||;)\s*node\s+--test(?:\s|$)")
 JS_TEST_CALL_RE = re.compile(
     r"""(?<![\w$.])(?:it|test)(?:\.(?:only|skip|concurrent|todo))?\s*\(\s*(['"`])((?:\\.|(?!\1).)+)\1""",
     re.S,
@@ -126,6 +135,7 @@ class Target:
     path: str
     name: str
     kind: str  # "pytest" | "unittest" | "js"
+    js_runner: Optional[str] = None  # file-specific hint for auto mode
 
     @property
     def id(self) -> str:
@@ -305,6 +315,7 @@ def js_targets_from_source(path: str, source: str, added_lines: Optional[Set[int
     matches = list(JS_TEST_CALL_RE.finditer(source))
     if not matches:
         return []
+    runner = "node" if NODE_TEST_IMPORT_RE.search(source) else None
     starts = [source[:m.start()].count("\n") + 1 for m in matches]
     total_lines = source.count("\n") + 1
     targets: List[Target] = []
@@ -312,7 +323,7 @@ def js_targets_from_source(path: str, source: str, added_lines: Optional[Set[int
         start = starts[idx]
         end = (starts[idx + 1] - 1) if idx + 1 < len(matches) else total_lines
         if added_lines is None or added_lines.intersection(range(start, end + 1)):
-            targets.append(Target(path=path, name=match.group(2), kind="js"))
+            targets.append(Target(path=path, name=match.group(2), kind="js", js_runner=runner))
     return targets
 
 
@@ -421,6 +432,39 @@ def classify_js(rc: int, output: str) -> str:
     if NO_TEST_RE.search(output):
         return "notest"
     return "fail"
+
+
+def node_test_name(name: str) -> str:
+    """Decode quoted delimiters and backslashes before escaping for JS regex or TAP."""
+    return re.sub(r"""\\([\\'"/`])""", r"\1", name)
+
+
+def classify_node_test(rc: int, output: str, name: str) -> str:
+    """Check the named TAP result and the runner's summary together."""
+    if rc not in (0, 1):
+        return "error"
+    counts = re.findall(r"^# (pass|fail|cancelled) (\d+)\r?$", output, re.M)
+    summary = dict(counts)
+    if len(counts) != 3 or summary.get("cancelled") != "0":
+        return "error"
+    # Node can report the file itself as passing after an empty test plan.
+    if rc == 0 and re.search(r"^1\.\.0\r?$", output, re.M):
+        return "notest"
+    label = node_test_name(name).replace("\\", "\\\\").replace("#", "\\#")
+    results = re.findall(
+        r"^[ \t]*(ok|not ok) \d+ - " + re.escape(label) + r"( #[^\r\n]*)?\r?$", output, re.M)
+    if not results:
+        return "notest" if rc == 0 else "error"
+    if len(results) != 1 or results[0][1]:  # duplicate name, SKIP or TODO
+        return "error"
+    passed, failed = summary.get("pass"), summary.get("fail")
+    if (rc, results[0][0], passed, failed) == (0, "ok", "1", "0"):
+        return "pass"
+    if ((rc, results[0][0], passed, failed) == (1, "not ok", "0", "1")
+            and re.search(r"^ +failureType: 'testCodeFailure'\r?$", output, re.M)
+            and not JS_MOD_NOT_FOUND_RE.search(output) and not JS_TRANSFORM_RE.search(output)):
+        return "fail"
+    return "error"
 
 
 def verdict(base_status: str, head_status: str) -> str:
@@ -642,6 +686,15 @@ def detect_js_runner(repo: str, head: str) -> Optional[str]:
         pkg = json.loads(text)
     except ValueError:
         return None
+    if not isinstance(pkg, dict):
+        return None
+    scripts = pkg.get("scripts")
+    node_scripts = {
+        key for key, value in scripts.items()
+        if isinstance(value, str) and NODE_TEST_SCRIPT_RE.search(value)
+    } if isinstance(scripts, dict) else set()
+    if "test" in node_scripts:
+        return "node"
     deps = {}
     for key in ("dependencies", "devDependencies", "peerDependencies"):
         value = pkg.get(key)
@@ -651,7 +704,7 @@ def detect_js_runner(repo: str, head: str) -> Optional[str]:
         return "vitest"
     if "jest" in deps:
         return "jest"
-    return None
+    return "node" if node_scripts else None
 
 
 def link_node_modules(repo: str, worktree: str) -> None:
@@ -676,22 +729,25 @@ def run_target(target: Target, worktree: str, kind: str, args, js_runner: Option
     if kind == "unittest":
         cmd = [args.python, "-m", "unittest", target.node]
         return run_cmd(cmd, cwd=worktree, timeout=args.timeout, env=python_env(worktree))
+    env = dict(os.environ)
+    env["CI"] = "1"
+    if js_runner == "node":
+        cmd = ["node", "--test", "--test-reporter=tap",
+               "--test-name-pattern=^%s$" % re.escape(node_test_name(target.name)), "--", target.path]
+        return run_cmd(cmd, cwd=worktree, timeout=args.timeout, env=env)
+    if not js_runner:
+        raise FailfirstError(
+            "could not detect a JS test runner (pass --js-runner node|vitest|jest to override)"
+        )
     npx = shutil.which("npx")
     if not npx:
         raise FailfirstError(
-            "npx is required to run JavaScript tests (install Node.js / npm and ensure npx is on PATH)"
-        )
-    if not js_runner:
-        raise FailfirstError(
-            "could not detect a JS test runner (vitest or jest) in package.json "
-            "(pass --js-runner vitest|jest to override)"
+            "npx is required to run Vitest or Jest (install Node.js / npm and ensure npx is on PATH)"
         )
     if js_runner == "vitest":
         cmd = [npx, "--no-install", "vitest", "run", target.path, "-t", target.name]
     else:
         cmd = [npx, "--no-install", "jest", target.path, "-t", target.name]
-    env = dict(os.environ)
-    env["CI"] = "1"
     return run_cmd(cmd, cwd=worktree, timeout=args.timeout, env=env)
 
 
@@ -768,10 +824,13 @@ def run_check(args) -> int:
 
         for target in targets:
             kind = target.kind
+            runner = target.js_runner if args.js_runner == "auto" and target.js_runner else js_runner
             classify = {"pytest": classify_pytest, "unittest": classify_unittest, "js": classify_js}[kind]
 
             def execute(worktree: str) -> Tuple[str, str]:
-                rc, out = run_target(target, worktree, kind, args, js_runner)
+                rc, out = run_target(target, worktree, kind, args, runner)
+                if kind == "js" and runner == "node":
+                    return classify_node_test(rc, out, target.name), out
                 return classify(rc, out), out
 
             base_status, base_out = execute(base_wt)
@@ -869,7 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--python", default=sys.executable, help="python executable used to run tests")
     check.add_argument("--py-runner", choices=["auto", "pytest", "unittest"], default="auto",
                        help="runner for TestCase methods (default: prefer pytest if installed)")
-    check.add_argument("--js-runner", choices=["auto", "vitest", "jest"], default="auto")
+    check.add_argument("--js-runner", choices=["auto", "node", "vitest", "jest"], default="auto")
     check.add_argument("--keep", action="store_true", help="keep temporary worktrees for debugging")
     check.add_argument("--quiet", action="store_true", help="do not print test output tails")
     return parser

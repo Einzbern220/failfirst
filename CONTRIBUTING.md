@@ -4,7 +4,7 @@ Thanks for taking a look! This project is intentionally small. The goal is to ke
 
 ## Ways to help
 
-- **Add a runner adapter.** `unittest`, `node:test`, `go test`, `cargo test`, `pytest-xdist` are all welcome. Keep each adapter small and add fixture repositories under `tests/` that cover the happy path and one failure path.
+- **Add a runner adapter.** `unittest`, `go test`, `cargo test`, `pytest-xdist` are all welcome. Keep each adapter small and add fixture repositories under `tests/` that cover the happy path and one failure path.
 - **Report a false positive or false negative.** Open an issue with the repository, PR number, base/head revisions, and the command you ran. Minimal reproductions are gold.
 - **Improve test discovery.** Better handling of parametrized tests, fixtures, JS `describe` blocks, nested suites, etc.
 - **Docs and examples.** Real-world runs and pitfalls are useful.
@@ -20,7 +20,7 @@ Thanks for taking a look! This project is intentionally small. The goal is to ke
 python -m pytest tests -q
 ```
 
-The only dependency for tests is `pytest`. The tool itself uses only the Python standard library and git.
+The only Python test dependency is `pytest`. The `node:test` fixture tests also use Node.js when it is on `PATH`. The tool itself uses only the Python standard library and git.
 
 ## Adding a runner adapter
 
