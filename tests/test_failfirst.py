@@ -413,6 +413,11 @@ class EndToEndTests(unittest.TestCase):
             )
             self.assertIn(proc.returncode, (0, 1, 2), proc.stdout)
             data = json.loads(proc.stdout)
+            schema = json.loads((ROOT / "docs" / "json-schema.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(data), set(schema["properties"]))
+            self.assertEqual(set(data["summary"]), set(schema["properties"]["summary"]["properties"]))
+            for outcome in data["outcomes"]:
+                self.assertEqual(set(outcome), set(schema["$defs"]["outcome"]["properties"]))
             verdicts = {o["node"].split("::")[-1]: o["verdict"] for o in data["outcomes"]}
             self.assertEqual(verdicts.get("test_add"), "proven", proc.stdout)
             self.assertEqual(verdicts.get("test_smoke"), "weak", proc.stdout)

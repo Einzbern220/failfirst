@@ -56,6 +56,33 @@ Options:
 | `--quiet` | Do not print failing-test output tails |
 | `--keep` | Keep temporary worktrees for debugging |
 
+### JSON reports
+
+`failfirst check --json` follows the [v1 JSON Schema](docs/json-schema.json).
+Within v1, new fields may be added. Readers should ignore unknown fields.
+Removing or renaming a field or changing its type requires a new schema version.
+When no tests are detected the CLI can print a message instead of a report.
+
+`merge_base` and `head` identify the revisions compared. Each entry in
+`outcomes` identifies the test by file `path`, test `node` and runner `kind`.
+`base_tail` and `head_tail` contain the ends of the runner logs. `hints`
+lists diagnostic suggestions. `ignored` holds skipped target IDs and
+`summary` counts evaluated tests by verdict.
+
+Both statuses use `pass`, `fail`, `collect_error` (collection failed),
+`notest` (no test ran) or `error` (evaluation failed).
+
+| head_status | base_status | verdict |
+| --- | --- | --- |
+| pass | fail or collect_error | proven |
+| pass | pass | weak |
+| pass | notest or error | error |
+| fail or collect_error | any | broken |
+| notest or error | any | error |
+
+Any weak result takes precedence (exit 1). Otherwise a broken or error
+result exits 2. Ignored targets do not affect the exit code.
+
 Exit codes: `0` all detected tests proven (or nothing to check, or all ignored), `1` at least one weak test, `2` operational error or a test that does not pass on head.
 
 ### Ignoring characterization tests

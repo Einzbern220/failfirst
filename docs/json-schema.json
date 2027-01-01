@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "failfirst check report v1",
+  "type": "object",
+  "required": [
+    "merge_base",
+    "head",
+    "outcomes",
+    "ignored",
+    "summary"
+  ],
+  "properties": {
+    "merge_base": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/outcome"
+      }
+    },
+    "ignored": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "proven",
+        "weak",
+        "broken",
+        "error"
+      ],
+      "properties": {
+        "proven": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weak": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "broken": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "status": {
+      "enum": [
+        "pass",
+        "fail",
+        "collect_error",
+        "notest",
+        "error"
+      ]
+    },
+    "outcome": {
+      "type": "object",
+      "required": [
+        "path",
+        "node",
+        "kind",
+        "base_status",
+        "head_status",
+        "verdict",
+        "base_tail",
+        "head_tail",
+        "hints"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "base_status": {
+          "$ref": "#/$defs/status"
+        },
+        "head_status": {
+          "$ref": "#/$defs/status"
+        },
+        "verdict": {
+          "enum": [
+            "proven",
+            "weak",
+            "broken",
+            "error"
+          ]
+        },
+        "base_tail": {
+          "type": "string"
+        },
+        "head_tail": {
+          "type": "string"
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
