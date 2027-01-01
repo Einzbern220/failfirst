@@ -50,7 +50,7 @@ Options:
 | `--timeout S` | Per-test timeout in seconds (default 120) |
 | `--python` | Python executable used to run Python tests |
 | `--py-runner` | Runner for `TestCase` methods: `auto` (default), `pytest` or `unittest` |
-| `--js-runner` | `auto` (default), `vitest` or `jest` |
+| `--js-runner` | `auto` (default), `node`, `vitest` or `jest` |
 | `--dry-run` | List tests, do not run them |
 | `--json` | Print JSON |
 | `--quiet` | Do not print failing-test output tails |
@@ -94,6 +94,7 @@ tests/test_parser.py::test_keeps_*
 
 - Python tests with `pytest` — covered by the test suite and the pilot study
 - Python `unittest.TestCase` and `IsolatedAsyncioTestCase` methods, including subclasses defined in the same file. In `auto` mode, failfirst prefers pytest when the selected Python interpreter can import it. Otherwise it runs these methods with `python -m unittest`. Other Python tests always use pytest.
+- Node.js built-in tests with `--js-runner node`. In `auto` mode, a file that imports or requires `node:test` uses Node. Otherwise failfirst checks the root `package.json` for a `test` script using `node --test`, then Vitest or Jest dependencies, then other scripts using `node --test`. The adapter runs `node --test` directly with an exact name filter and the TAP reporter. It never runs the package scripts.
 - JavaScript/TypeScript tests with `vitest` or `jest` (auto-detected from `package.json`; `node_modules` is linked into the worktrees from the repository root). Both were verified end-to-end on Windows with small fixtures (one test proven, one weak each); neither fixture is automated in CI yet — see the roadmap.
 
 Environment details are on you: the test runner and the project dependencies must already be installed for the current interpreter. For projects that read their own distribution metadata, install the project itself first (for example `pip install -e .`).
@@ -105,7 +106,7 @@ Environment details are on you: the test runner and the project dependencies mus
 - **unittest uses dotted names.** For example, `tests/test_calc.py` must be importable as `tests.test_calc` from the repository root. Skipped tests give an `error`.
 - **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR, or list them in [`.failfirstignore`](#ignoring-characterization-tests).
 - **`merge-base` is the base by default.** Pass `--base` pointing at the merge base if you need exact control.
-- **JS runner support is young.** Only `vitest` / `jest`, no config detection beyond `package.json`, no `node:test` yet.
+- **Node.js needs a unique, literal test name.** Use a Node version with `--test-name-pattern` and `--test-reporter=tap`. Missing, skipped, TODO or ambiguous results give `error`. Dynamic names and nested suites may not match.
 
 ## Pilot study
 
@@ -115,7 +116,6 @@ A small pilot on 18 change sets across `pallets/click`, `tqdm/tqdm`, `pallets/ji
 
 These are deliberately small, self-contained and welcome as first PRs:
 
-- `node:test` runner
 - turn the manual vitest / jest fixtures into automated CI tests
 - `go test` and `cargo test` adapters
 - `conftest` / fixture directory handling when copying test files

@@ -5,6 +5,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ class UnitTests(unittest.TestCase):
         for path in [
             "tests/test_calc.py", "pkg/foo_test.py", "src/__tests__/x.js",
             "a/b.test.ts", "a/b.spec.tsx", "test_thing.py",
+            "test.js", "test-calc.cjs", "calc-test.mjs", "calc_test.js",
         ]:
             self.assertTrue(failfirst.is_test_file(path), path)
         for path in ["calc.py", "src/app.js", "docs/testing.md"]:
@@ -258,11 +261,124 @@ class UnitTests(unittest.TestCase):
         self.assertIn("new one", [t.name for t in targets])
         self.assertNotIn("old", [t.name for t in targets])
 
+    def test_node_test_detection(self):
+        for statement in [
+            "import test from 'node:test'",
+            'import { it, test } from "node:test"',
+            "const { test } = require('node:test')",
+            "const test = require('node:test')",
+        ]:
+            targets = failfirst.js_targets_from_source(
+                "a.test.js", statement + "\ntest('works', () => {})", None)
+            self.assertEqual(targets[0].js_runner, "node", statement)
+        other = "// import test from 'node:test'\ntest('works', () => {})"
+        self.assertIsNone(failfirst.js_targets_from_source("a.test.js", other, None)[0].js_runner)
+
+        for scripts, deps, expected in [
+            ({"test": "node --test ./test"}, {"jest": "30"}, "node"),
+            ({"test:unit": "node --test"}, {}, "node"),
+            ({"test:unit": "node --test"}, {"vitest": "3"}, "vitest"),
+            ({"test": "echo node --test"}, {}, None),
+            ({"test": "node --test-reporter=tap"}, {}, None),
+        ]:
+            package = json.dumps({"scripts": scripts, "devDependencies": deps})
+            with mock.patch.object(failfirst, "git", return_value=(0, package)):
+                self.assertEqual(failfirst.detect_js_runner(".", "HEAD"), expected, scripts)
+
+    def test_forced_node_runner_without_npx(self):
+        args = failfirst.build_parser().parse_args(["check", "--base", "base", "--js-runner", "node"])
+        target = failfirst.Target("a.test.js", r"reader\'s [a+b]", "js")
+        with mock.patch.object(shutil, "which", return_value=None), mock.patch.object(failfirst, "run_cmd") as run:
+            failfirst.run_target(target, ".", "js", args, args.js_runner)
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[:2], ["node", "--test"])
+        self.assertIn("--test-name-pattern=^%s$" % re.escape("reader's [a+b]"), cmd)
+
+    def test_node_test_classification(self):
+        classify = failfirst.classify_node_test
+        passed = "# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"
+        failed = "# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n"
+        self.assertEqual(classify(0, "ok 1 - adds\n" + passed, "adds"), "pass")
+        self.assertEqual(classify(1, "not ok 1 - adds\n  failureType: 'testCodeFailure'\n" + failed,
+                                  "adds"), "fail")
+        self.assertEqual(classify(0, "1..0\nok 1 - a.test.js\n" + passed, "adds"), "notest")
+        self.assertEqual(classify(0, "ok 1 - adds more\n" + passed, "adds"), "notest")
+        for rc, output in [
+            (0, "ok 1 - adds # SKIP\n" + passed),
+            (0, "ok 1 - adds # TODO\n" + passed),
+            (0, "ok 1 - adds\nok 2 - adds\n" + passed),
+            (0, "ok 1 - adds\n" + passed.replace("pass 1", "pass 2")),
+            (1, "not ok 1 - adds\n  failureType: 'hookFailed'\n" + failed),
+            (1, "not ok 1 - adds\n  failureType: 'testCodeFailure'\n  error: Cannot find module 'a'\n"
+             + failed),
+            (1, "not ok 1 - a.test.js\n" + failed),
+            (124, "[failfirst] timed out"),
+        ]:
+            self.assertEqual(classify(rc, output, "adds"), "error", output)
+
 
 class EndToEndTests(unittest.TestCase):
     def _git(self, repo, *args):
         subprocess.run(["git", "-C", repo, *args], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_node_test_proven_and_weak(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self._git(repo, "init", "-q")
+            self._git(repo, "config", "user.email", "t@example.com")
+            self._git(repo, "config", "user.name", "t")
+            Path(repo, "calc.cjs").write_text("module.exports = (a, b) => a - b\n")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "base")
+
+            Path(repo, "calc.cjs").write_text("module.exports = (a, b) => a + b\n")
+            Path(repo, "calc.test.cjs").write_text(
+                "const test = require('node:test')\n"
+                "const assert = require('node:assert/strict')\n"
+                "const add = require('./calc.cjs')\n"
+                "test('adds (2+3) [ok]? #1', () => assert.equal(add(2, 3), 5))\n"
+                "test('adds', () => assert.equal(add(2, 0), 2))\n"
+                "test('reader\\'s choice', () => assert.equal(add(1, 0), 1))\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "fix")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = failfirst.main(["check", "--repo", repo, "--base", "HEAD~1", "--json"])
+            results = json.loads(out.getvalue())["outcomes"]
+            self.assertEqual(code, 1, results)
+            self.assertEqual([(r["base_status"], r["head_status"], r["verdict"]) for r in results],
+                             [("fail", "pass", "proven"), ("pass", "pass", "weak"),
+                              ("pass", "pass", "weak")], results)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_node_test_skipped_duplicate_and_missing_names(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self._git(repo, "init", "-q")
+            self._git(repo, "config", "user.email", "t@example.com")
+            self._git(repo, "config", "user.name", "t")
+            Path(repo, "package.json").write_text('{"scripts":{"test":"node --test"}}')
+            Path(repo, "harness.cjs").write_text("module.exports = require('node:test')\n")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "base")
+            Path(repo, "test").mkdir()
+            Path(repo, "test", "cases.cjs").write_text(
+                "const test = require('../harness.cjs')\n"
+                "test.skip('later', () => {})\n"
+                "test('same', () => {})\n"
+                "test('same', () => {})\n"
+                "if (false) test('missing', () => {})\n"
+            )
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-q", "-m", "tests")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = failfirst.main(["check", "--repo", repo, "--base", "HEAD~1", "--json"])
+            self.assertEqual(code, 2, out.getvalue())
+            results = json.loads(out.getvalue())["outcomes"]
+            self.assertEqual([r["verdict"] for r in results], ["error"] * 3, results)
+            self.assertEqual(results[-1]["head_status"], "notest", results)
 
     def test_proven_weak_and_clean_exit_codes(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -494,6 +610,9 @@ class JsStubEndToEndTests(unittest.TestCase):
                 "test('adds two numbers', () => { expect(add(2, 3)).toBe(5) })\n\n"
                 "test('smoke', () => { expect(1).toBe(1) })\n"
             )
+            Path(repo, "native.test.mjs").write_text(
+                "import { it } from 'node:test'\nit('native', () => {})\n"
+            )
             self._git(repo, "add", ".")
             self._git(repo, "commit", "-q", "-m", "head")
             head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"]).decode().strip()
@@ -501,7 +620,9 @@ class JsStubEndToEndTests(unittest.TestCase):
             seen_runners = []
 
             def fake_run_target(target, worktree, kind, args, js_runner):
-                seen_runners.append(js_runner)
+                seen_runners.append((target.name, js_runner))
+                if js_runner == "node":
+                    return 0, "ok 1 - native\n# pass 1\n# fail 0\n# cancelled 0\n"
                 on_base = os.path.basename(os.path.normpath(worktree)) == "base"
                 if target.name == "adds two numbers":
                     return (1 if on_base else 0), ""
@@ -517,7 +638,13 @@ class JsStubEndToEndTests(unittest.TestCase):
             self.assertEqual(verdicts.get("smoke"), "weak", out.getvalue())
             self.assertNotIn("handles zero", verdicts, out.getvalue())
             self.assertEqual(code, 1, out.getvalue())
-            self.assertTrue(seen_runners and all(r == "jest" for r in seen_runners), seen_runners)
+            self.assertEqual(set(seen_runners), {
+                ("adds two numbers", "jest"), ("smoke", "jest"), ("native", "node"),
+            })
+            seen_runners.clear()
+            with mock.patch.object(failfirst, "run_target", fake_run_target), contextlib.redirect_stdout(out):
+                failfirst.main(["check", "--repo", repo, "--base", base, "--js-runner", "vitest"])
+            self.assertEqual({runner for _, runner in seen_runners}, {"vitest"})
 
 
 if __name__ == "__main__":

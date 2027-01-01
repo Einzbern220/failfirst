@@ -50,7 +50,7 @@ python /path/to/failfirst.py check --base origin/main --head HEAD --json
 | `--timeout S` | 单个测试超时秒数（默认 120） |
 | `--python` | 运行 Python 测试所用的解释器 |
 | `--py-runner` | `TestCase` 方法的运行器，可选 `auto`（默认）、`pytest` 或 `unittest` |
-| `--js-runner` | `auto`（默认）、`vitest` 或 `jest` |
+| `--js-runner` | `auto`（默认）、`node`、`vitest` 或 `jest` |
 | `--dry-run` | 仅列出测试目标，不运行 |
 | `--json` | 输出 JSON 格式结果 |
 | `--quiet` | 不打印失败测试的输出尾部日志 |
@@ -94,6 +94,7 @@ tests/test_parser.py::test_keeps_*
 
 - **Python (`pytest`)**：已有完整测试套件与真实仓库试点验证。
 - **Python (`unittest`)**：支持 `unittest.TestCase` 和 `IsolatedAsyncioTestCase` 的测试方法，包括同一文件中定义的子类。`auto` 模式下，如果指定的解释器能导入 pytest，就优先使用 pytest，否则使用 `python -m unittest`。其他 Python 测试始终使用 pytest。
+- **Node.js 内置测试**可通过 `--js-runner node` 指定。`auto` 模式下，使用 `import` 或 `require` 引入 `node:test` 的文件会用 Node 运行。其他文件按顺序检查根目录 `package.json` 中调用 `node --test` 的 `test` 脚本、Vitest 或 Jest 依赖，以及调用 `node --test` 的其他脚本。工具直接运行 `node --test`，按完整测试名筛选并读取 TAP 报告，不执行包内脚本。
 - **JavaScript / TypeScript (`vitest` / `jest`)**：从 `package.json` 自动识别，并自动将仓库根目录的 `node_modules` 链接进临时 worktree。
 
 环境依赖由调用方自行准备（解释器中需已安装测试运行器与项目依赖；读取自身包元数据的项目请先 `pip install -e .`）。当出现缺包、缺 pytest 插件、缺 `node_modules` 或 `filterwarnings = ["error"]` 等问题时，会归类为 `error`/`broken`（绝不会误判为 `proven`），并在 `Environment hints:` 与 `--json` 的 `hints` 字段给出诊断提示。
@@ -105,7 +106,7 @@ tests/test_parser.py::test_keeps_*
 - **聚焦单一目标**：只检查“在 base 上是否已通过”，不是变异测试工具，也不替代代码审查。
 - **非修复类测试也会被标为 `weak`**：重构或新特性 PR 中合理的存量行为保护测试（characterization tests）在 base 上本来就会通过，需要结合 PR 语境解读，或将其列入 [`.failfirstignore`](#忽略存量行为保护测试)。
 - **默认基准为 `merge-base`**：如需精确指定基准提交，请直接向 `--base` 传入对应 SHA。
-- **JS 支持仍在早期**：目前仅支持 `vitest` / `jest`，尚未支持 `node:test`。
+- **Node.js 测试应使用唯一的字符串字面量名称**。Node 版本需支持 `--test-name-pattern` 和 `--test-reporter=tap`。未匹配、跳过、标记为 TODO 或无法唯一判定的测试会归为 `error`。动态名称和嵌套测试套件可能无法匹配。
 
 ## 试点验证与案例报告
 
