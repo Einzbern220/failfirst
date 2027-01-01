@@ -106,7 +106,7 @@ Environment details are on you: the test runner and the project dependencies mus
 - **unittest uses dotted names.** For example, `tests/test_calc.py` must be importable as `tests.test_calc` from the repository root. Skipped tests give an `error`.
 - **Tests that are not fix-proving tests get flagged too.** Refactor or feature PRs often add characterization tests that legitimately pass on base; they will be reported as `weak`. Interpret per PR, or list them in [`.failfirstignore`](#ignoring-characterization-tests).
 - **`merge-base` is the base by default.** Pass `--base` pointing at the merge base if you need exact control.
-- **Node.js needs a unique, literal test name.** Use a Node version with `--test-name-pattern` and `--test-reporter=tap`. Missing, skipped, TODO or ambiguous results give `error`. Dynamic names and nested suites may not match.
+- **Node.js needs a unique, literal test name.** Use a Node version with `--test-name-pattern` and `--test-reporter=tap`. Missing, skipped, TODO or ambiguous results give `error`. Dynamic names and nested suites may not match. The built-in runner itself needs no npm package or `node_modules`; install only dependencies required by the project. Diagnostics for unsupported Node flags and module loading refer to Node rather than Jest or Vitest.
 
 ## Pilot study
 

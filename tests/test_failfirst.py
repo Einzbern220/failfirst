@@ -145,6 +145,22 @@ class UnitTests(unittest.TestCase):
         )
         self.assertTrue(any("ESM/TypeScript" in h for h in hints), hints)
 
+    def test_diagnose_environment_node(self):
+        cases = [
+            ("error", "node: bad option: --test-name-pattern", "--test-name-pattern"),
+            ("error", "node: bad option: --test-reporter=tap", "--test-reporter=tap"),
+            ("error", "SyntaxError: Cannot use import statement outside a module", "ESM/TypeScript"),
+            ("error", "Error: Cannot find package 'my-dependency'", "my-dependency"),
+            ("notest", "", "unique, literal test names"),
+        ]
+        for status, message, expected in cases:
+            with self.subTest(status=status, message=message):
+                hints = failfirst.diagnose_environment(
+                    "js", status, status, "", message, js_runner="node"
+                )
+                self.assertTrue(any(expected in h for h in hints), hints)
+                self.assertFalse(any("npm install" in h or "Jest/Vitest" in h for h in hints), hints)
+
     def test_parse_added_lines(self):
         diff = (
             "diff --git a/tests/t.py b/tests/t.py\n"
@@ -622,7 +638,7 @@ class JsStubEndToEndTests(unittest.TestCase):
             def fake_run_target(target, worktree, kind, args, js_runner):
                 seen_runners.append((target.name, js_runner))
                 if js_runner == "node":
-                    return 0, "ok 1 - native\n# pass 1\n# fail 0\n# cancelled 0\n"
+                    return 0, "1..0\n# pass 0\n# fail 0\n# cancelled 0\n"
                 on_base = os.path.basename(os.path.normpath(worktree)) == "base"
                 if target.name == "adds two numbers":
                     return (1 if on_base else 0), ""
@@ -636,6 +652,9 @@ class JsStubEndToEndTests(unittest.TestCase):
             verdicts = {o["node"].split(" :: ")[-1]: o["verdict"] for o in data["outcomes"]}
             self.assertEqual(verdicts.get("adds two numbers"), "proven", out.getvalue())
             self.assertEqual(verdicts.get("smoke"), "weak", out.getvalue())
+            self.assertEqual(verdicts.get("native"), "error", out.getvalue())
+            native = next(o for o in data["outcomes"] if o["node"].endswith(" :: native"))
+            self.assertTrue(any("unique, literal test names" in h for h in native["hints"]), native)
             self.assertNotIn("handles zero", verdicts, out.getvalue())
             self.assertEqual(code, 1, out.getvalue())
             self.assertEqual(set(seen_runners), {
