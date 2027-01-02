@@ -497,6 +497,7 @@ def diagnose_environment(
     head_status: str,
     base_out: str,
     head_out: str,
+    js_runner: Optional[str] = None,
 ) -> List[str]:
     """Return actionable environment diagnostic hints for error/broken outcomes."""
     texts: List[str] = []
@@ -635,6 +636,24 @@ def diagnose_environment(
                 "PEP 604 union syntax (X | Y) failed at runtime; use Python 3.10+ via "
                 "--python <path>."
             )
+    elif kind == "js" and js_runner == "node":
+        if re.search(r"(?:bad|unknown|unrecognized) option[^\n]*--test-(?:name-pattern|reporter)", combined, re.I):
+            add(
+                "Node's built-in test runner requires a Node version supporting "
+                "--test-name-pattern and --test-reporter=tap; check node --version and upgrade Node."
+            )
+        if JS_RUNNER_MISSING_RE.search(combined):
+            add("Node's built-in test runner needs the node executable on PATH; check node --version.")
+        for mod in JS_MOD_NOT_FOUND_RE.findall(combined):
+            add(
+                "Missing JS module '%s'; check the project's imports and required dependencies. "
+                "The node:test runner itself is built into Node." % mod
+            )
+        if JS_TRANSFORM_RE.search(combined):
+            add(
+                "Node ESM/TypeScript loading error; check package.json type, file extensions, "
+                "and the installed Node version's TypeScript support."
+            )
     elif kind == "js":
         if JS_RUNNER_MISSING_RE.search(combined):
             add(
@@ -655,6 +674,12 @@ def diagnose_environment(
     if (head_status == "notest" or base_status == "notest") and not hints:
         if kind == "unittest":
             add("No matching unittest test was found; check the module, class and method names.")
+            return hints
+        if kind == "js" and js_runner == "node":
+            add(
+                "No matching Node TAP result; use unique, literal test names. "
+                "Dynamic names, nested suites and duplicates may not match."
+            )
             return hints
         add(
             "No matching test was collected; check runner test-discovery config "
@@ -837,7 +862,7 @@ def run_check(args) -> int:
             head_status, head_out = execute(head_wt)
             verdict_value = verdict(base_status, head_status)
             hints = (
-                diagnose_environment(kind, base_status, head_status, base_out, head_out)
+                diagnose_environment(kind, base_status, head_status, base_out, head_out, js_runner=runner)
                 if verdict_value in ("error", "broken")
                 else []
             )

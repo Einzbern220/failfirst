@@ -106,7 +106,7 @@ tests/test_parser.py::test_keeps_*
 - **聚焦单一目标**：只检查“在 base 上是否已通过”，不是变异测试工具，也不替代代码审查。
 - **非修复类测试也会被标为 `weak`**：重构或新特性 PR 中合理的存量行为保护测试（characterization tests）在 base 上本来就会通过，需要结合 PR 语境解读，或将其列入 [`.failfirstignore`](#忽略存量行为保护测试)。
 - **默认基准为 `merge-base`**：如需精确指定基准提交，请直接向 `--base` 传入对应 SHA。
-- **Node.js 测试应使用唯一的字符串字面量名称**。Node 版本需支持 `--test-name-pattern` 和 `--test-reporter=tap`。未匹配、跳过、标记为 TODO 或无法唯一判定的测试会归为 `error`。动态名称和嵌套测试套件可能无法匹配。
+- **Node.js 测试应使用唯一的字符串字面量名称**。Node 版本需支持 `--test-name-pattern` 和 `--test-reporter=tap`。未匹配、跳过、标记为 TODO 或无法唯一判定的测试会归为 `error`。动态名称和嵌套测试套件可能无法匹配。内置测试运行器本身不需要 npm 包或 `node_modules`；仅需安装被测项目自身的依赖。不支持的 Node 参数或模块加载错误会给出 Node 相关提示，而不是 Jest 或 Vitest 配置建议。
 
 ## 试点验证与案例报告
 
